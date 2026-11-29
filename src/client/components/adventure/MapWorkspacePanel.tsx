@@ -11,19 +11,27 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Gamepad2,
   Grid,
   GripHorizontal,
   Layers,
   Lock,
   MapPin,
+  Maximize,
   Maximize2,
+  Minimize,
   MousePointer,
+  Package,
   Paintbrush,
   Plus,
+  RotateCcw,
+  RotateCw,
+  ScrollText,
   ShieldAlert,
   Sparkles,
   Sun,
   Trash2,
+  Wrench,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -43,6 +51,7 @@ import type { Stage2SupplementPayload } from '@shared/etapa2-types.ts';
 import type {
   AmbientLightLevel,
   MapPinType,
+  MapPinViewRecord,
   MapRecord,
   MapTokenRecord,
   MapType,
@@ -56,6 +65,8 @@ import type {
 } from '../../workers/vision.worker.ts';
 import { LightDismissDialog } from '../LightDismissDialog.tsx';
 import { WebGlLightingOverlay, type GpuLightPoint } from './WebGlLightingOverlay.tsx';
+
+type MapWorkspaceMode = 'play' | 'edit';
 
 type GmMapTool =
   | 'select'
@@ -104,6 +115,20 @@ function RangeSliderWithCssVars(
   );
 }
 
+function renderPinGlyph(pinType: MapPinType) {
+  switch (pinType) {
+    case 'portal':
+      return <Sparkles size={15} aria-hidden="true" />;
+    case 'loot_container':
+      return <Package size={15} aria-hidden="true" />;
+    case 'note':
+      return <ScrollText size={15} aria-hidden="true" />;
+    case 'location':
+    default:
+      return <Compass size={15} aria-hidden="true" />;
+  }
+}
+
 export function MapWorkspacePanel({
   workspace,
   stage2,
@@ -114,12 +139,23 @@ export function MapWorkspacePanel({
 }: MapWorkspacePanelProps) {
   const isGm = workspace.campaign.isGm;
   const adventureId = workspace.adventure.id;
+  const uidPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   const [selectedMapId, setSelectedMapId] = useState<string | null>(
     stage3.activeSceneMapId ?? stage3.maps[0]?.id ?? null
   );
+
+  // Explicit Gameplay vs Environment Preparation Mode (`play` hides distracting red block overlays!)
+  const [workspaceMode, setWorkspaceMode] = useState<MapWorkspaceMode>('play');
+  const isEditMode = isGm && workspaceMode === 'edit';
+
   const [gmTool, setGmTool] = useState<GmMapTool>('select');
   const [gmMoveOverride, setGmMoveOverride] = useState(false);
+  const [rotatingExistingMap, setRotatingExistingMap] = useState(false);
+
+  // Fullscreen Map State (with all Play & Edit controls preserved inside!)
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const panelSectionRef = useRef<HTMLElement | null>(null);
 
   // "Visualizar mapa como: [Mestre | Jogador X]"
   const [auditUserId, setAuditUserId] = useState<string>('gm_all');
@@ -137,11 +173,15 @@ export function MapWorkspacePanel({
   const isPanningRef = useRef(false);
   const panOriginRef = useRef({ startX: 0, startY: 0, panX: 0, panY: 0 });
 
+  // Pin Hover / Focus / Tap Reveal State
+  const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
+  const [pinnedOpenPinId, setPinnedOpenPinId] = useState<string | null>(null);
+
   // Live Grid Calibrator Draft State + Draggable Floating Position
   const [calSizePx, setCalSizePx] = useState(60);
   const [calOffX, setCalOffX] = useState(0);
   const [calOffY, setCalOffY] = useState(0);
-  const [calOpacity, setCalOpacity] = useState(0.34);
+  const [calOpacity, setCalOpacity] = useState(0.38);
   const [calMeters, setCalMeters] = useState(1.5);
   const [calSaving, setCalSaving] = useState(false);
 
@@ -175,14 +215,16 @@ export function MapWorkspacePanel({
   const [moveError, setMoveError] = useState<string | null>(null);
   const [srStatusMessage, setSrStatusMessage] = useState('');
 
-  // Modals: New Map & New Pin
+  // Modals: New Map (with Image Rotation Preview!) & New Pin
   const [newMapOpen, setNewMapOpen] = useState(false);
   const [nmName, setNmName] = useState('');
   const [nmType, setNmType] = useState<MapType>('tactical');
-  const [nmImageUrl, setNmImageUrl] = useState<string | null>(null);
+  const [nmSelectedFile, setNmSelectedFile] = useState<File | null>(null);
+  const [nmPreviewLocalUrl, setNmPreviewLocalUrl] = useState<string | null>(null);
+  const [nmRotateDeg, setNmRotateDeg] = useState<0 | 90 | 180 | 270>(0);
   const [nmAmbient, setNmAmbient] = useState<AmbientLightLevel>('bright');
   const [nmGridPx, setNmGridPx] = useState(60);
-  const [nmUploading, setNmUploading] = useState(false);
+  const [nmSubmitting, setNmSubmitting] = useState(false);
 
   const [newPinCoords, setNewPinCoords] = useState<{ xPct: number; yPct: number } | null>(
     null
@@ -197,7 +239,13 @@ export function MapWorkspacePanel({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const workerReqIdRef = useRef(0);
-  const calSliderIdPrefix = useId();
+
+  // Clean up object URL for import preview
+  useEffect(() => {
+    return () => {
+      if (nmPreviewLocalUrl) URL.revokeObjectURL(nmPreviewLocalUrl);
+    };
+  }, [nmPreviewLocalUrl]);
 
   // Keep selectedMapId synced when active scene changes or first map is created
   useEffect(() => {
@@ -220,6 +268,108 @@ export function MapWorkspacePanel({
     setCalMeters(currentMap.metersPerCell);
     setWallAnchor(null);
     setMoveError(null);
+    setPinnedOpenPinId(null);
+  }, [currentMap?.id]);
+
+  // Reset edit tools safely whenever switching to Play Mode (`Modo Jogo`)
+  const switchWorkspaceMode = useCallback((nextMode: MapWorkspaceMode) => {
+    setWorkspaceMode(nextMode);
+    if (nextMode === 'play') {
+      setGmTool('select');
+      setWallAnchor(null);
+      setPaintedCellsDraft([]);
+    }
+  }, []);
+
+  // Fullscreen toggle + sync with native browser Fullscreen API & Escape key
+  const toggleFullscreen = useCallback(async () => {
+    const el = panelSectionRef.current;
+    if (!isFullscreen) {
+      setIsFullscreen(true);
+      if (el?.requestFullscreen && !document.fullscreenElement) {
+        try {
+          await el.requestFullscreen();
+        } catch {
+          // CSS fixed full-viewport fallback remains active
+        }
+      }
+    } else {
+      setIsFullscreen(false);
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        if (hoveredPinId || pinnedOpenPinId) {
+          setHoveredPinId(null);
+          setPinnedOpenPinId(null);
+          return;
+        }
+        if (isFullscreen && !document.fullscreenElement && !newMapOpen && !newPinCoords) {
+          setIsFullscreen(false);
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen, hoveredPinId, pinnedOpenPinId, newMapOpen, newPinCoords]);
+
+  // NON-PASSIVE WHEEL & TOUCHPAD PINCH LISTENER: prevents browser page zoom while zooming map!
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || !currentMap) return;
+
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      const rect = vp.getBoundingClientRect();
+      const cursorX = ev.clientX - rect.left;
+      const cursorY = ev.clientY - rect.top;
+
+      setZoom((prevZoom) => {
+        const delta = ev.ctrlKey
+          ? -ev.deltaY * 0.008
+          : ev.deltaY < 0
+            ? 0.08
+            : -0.08;
+        const nextZoom = Math.max(
+          0.2,
+          Math.min(2.5, Number((prevZoom + delta).toFixed(2)))
+        );
+        if (nextZoom === prevZoom) return prevZoom;
+
+        setPan((prevPan) => {
+          const worldX = (cursorX - prevPan.x) / prevZoom;
+          const worldY = (cursorY - prevPan.y) / prevZoom;
+          return {
+            x: Math.round(cursorX - worldX * nextZoom),
+            y: Math.round(cursorY - worldY * nextZoom),
+          };
+        });
+        return nextZoom;
+      });
+    };
+
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
   }, [currentMap?.id]);
 
   // Roving-tabindex fallback for `role="toolbar"` when native `focusgroup` is absent
@@ -278,7 +428,7 @@ export function MapWorkspacePanel({
       bar.removeEventListener('focusin', onFocusIn);
       bar.removeEventListener('keydown', onKeyDown);
     };
-  }, [currentMap?.id, isGm]);
+  }, [currentMap?.id, isEditMode]);
 
   // Dedicated WebWorker lifecycle for Raycasting & BFS Movement Reachability
   useEffect(() => {
@@ -297,26 +447,43 @@ export function MapWorkspacePanel({
     }
   }, []);
 
-  const effectiveSizePx = gmTool === 'calibrate' ? calSizePx : (currentMap?.gridSizePx ?? 60);
-  const effectiveOffX = gmTool === 'calibrate' ? calOffX : (currentMap?.gridOffsetXPx ?? 0);
-  const effectiveOffY = gmTool === 'calibrate' ? calOffY : (currentMap?.gridOffsetYPx ?? 0);
+  const isCalibrating = isEditMode && gmTool === 'calibrate';
+  const effectiveSizePx = isCalibrating ? calSizePx : (currentMap?.gridSizePx ?? 60);
+  const effectiveOffX = isCalibrating ? calOffX : (currentMap?.gridOffsetXPx ?? 0);
+  const effectiveOffY = isCalibrating ? calOffY : (currentMap?.gridOffsetYPx ?? 0);
   const effectiveGridCols = currentMap
-    ? gmTool === 'calibrate'
+    ? isCalibrating
       ? Math.max(4, Math.floor((currentMap.widthPx - effectiveOffX) / effectiveSizePx))
       : currentMap.gridCols
     : 24;
   const effectiveGridRows = currentMap
-    ? gmTool === 'calibrate'
+    ? isCalibrating
       ? Math.max(4, Math.floor((currentMap.heightPx - effectiveOffY) / effectiveSizePx))
       : currentMap.gridRows
     : 16;
+
+  // Explicit crisp SVG grid line coordinates (immune to fractional scale sub-pixel clipping!)
+  const gridVerticalXCoords = useMemo(() => {
+    const arr: number[] = [];
+    for (let c = 0; c <= effectiveGridCols; c++) {
+      arr.push(effectiveOffX + c * effectiveSizePx);
+    }
+    return arr;
+  }, [effectiveGridCols, effectiveOffX, effectiveSizePx]);
+
+  const gridHorizontalYCoords = useMemo(() => {
+    const arr: number[] = [];
+    for (let r = 0; r <= effectiveGridRows; r++) {
+      arr.push(effectiveOffY + r * effectiveSizePx);
+    }
+    return arr;
+  }, [effectiveGridRows, effectiveOffY, effectiveSizePx]);
 
   const mapCellOverrides = currentMap ? (stage3.cellOverridesByMap[currentMap.id] ?? []) : [];
   const mapWalls = currentMap ? (stage3.wallsByMap[currentMap.id] ?? []) : [];
   const rawMapTokens = currentMap ? (stage3.tokensByMap[currentMap.id] ?? []) : [];
   const mapLights = currentMap ? (stage3.lightsByMap[currentMap.id] ?? []) : [];
 
-  // Who are we viewing the map as?
   const effectiveViewerUserId =
     !isGm ? currentUserId : auditUserId !== 'gm_all' ? auditUserId : null;
 
@@ -330,7 +497,7 @@ export function MapWorkspacePanel({
     [rawMapTokens, selectedTokenId]
   );
 
-  // Compute 3-State Vision + Selected Token Movement Reachability (WebWorker + Sync Fallback)
+  // Compute 3-State Vision + Selected Token Movement Reachability
   useEffect(() => {
     if (!currentMap || currentMap.mapType !== 'tactical') {
       setVisionStates(null);
@@ -403,7 +570,6 @@ export function MapWorkspacePanel({
         }
       : null;
 
-    // Synchronous calculation for immediate zero-flicker update, backed by WebWorker for large grids
     const runSync = () => {
       if (effectiveViewerUserId) {
         const vis = computeVisibilityGrid({
@@ -484,7 +650,6 @@ export function MapWorkspacePanel({
     isGm,
   ]);
 
-  // Tokens visible in current view (applying GM "View as Player X" filter too!)
   const displayedTokens = useMemo(() => {
     if (!currentMap || currentMap.mapType !== 'tactical') return [];
     if (!effectiveViewerUserId || !visionStates) return rawMapTokens;
@@ -507,7 +672,6 @@ export function MapWorkspacePanel({
     effectiveGridRows,
   ]);
 
-  // GPU Light Points in Pixel Space
   const gpuLightPoints: GpuLightPoint[] = useMemo(() => {
     if (!currentMap || currentMap.mapType !== 'tactical') return [];
     const pts: GpuLightPoint[] = [];
@@ -551,12 +715,10 @@ export function MapWorkspacePanel({
     [reachableCells]
   );
 
-  // Macro Fog Shapes for current viewer / audited player
   const activeMacroShapes = useMemo(() => {
     if (!currentMap || currentMap.mapType !== 'macro') return [];
     const uid = effectiveViewerUserId;
     if (!uid) {
-      // In GM omniscient view, show union of all revealed shapes as translucent reference
       const byU = stage3.macroKnowledgeByMapAndUser[currentMap.id] ?? {};
       return Object.values(byU).flat();
     }
@@ -568,7 +730,6 @@ export function MapWorkspacePanel({
     return stage3.pins.filter((p) => {
       if (p.mapId !== currentMap.id) return false;
       if (effectiveViewerUserId && isGm) {
-        // Simulate Player X's pin visibility!
         if (p.visibilityScope === 'gm_only') return false;
         if (
           p.visibilityScope === 'restricted' &&
@@ -586,7 +747,6 @@ export function MapWorkspacePanel({
     });
   }, [currentMap, stage3.pins, effectiveViewerUserId, isGm, stage3.macroKnowledgeByMapAndUser]);
 
-  // Convert client pointer coordinates to Map World Pixels & Grid Cells
   const clientPointToWorld = useCallback(
     (clientX: number, clientY: number) => {
       const vp = viewportRef.current;
@@ -605,8 +765,6 @@ export function MapWorkspacePanel({
         rawCellY,
         cellX: Math.floor(rawCellX),
         cellY: Math.floor(rawCellY),
-        cornerX: Math.round(rawCellX * 2) / 2,
-        cornerY: Math.round(rawCellY * 2) / 2,
         xPct: Number(xPct.toFixed(2)),
         yPct: Number(yPct.toFixed(2)),
       };
@@ -614,7 +772,6 @@ export function MapWorkspacePanel({
     [currentMap, pan.x, pan.y, zoom, effectiveOffX, effectiveOffY, effectiveSizePx]
   );
 
-  // Fit Map into Viewport
   const fitMapToViewport = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp || !currentMap) return;
@@ -622,40 +779,97 @@ export function MapWorkspacePanel({
     if (rect.width < 80 || rect.height < 80) return;
     const scaleX = (rect.width - 32) / currentMap.widthPx;
     const scaleY = (rect.height - 32) / currentMap.heightPx;
-    const nextZoom = Math.max(0.25, Math.min(1.5, Math.min(scaleX, scaleY)));
+    const nextZoom = Math.max(0.2, Math.min(1.6, Math.min(scaleX, scaleY)));
     setZoom(Number(nextZoom.toFixed(2)));
     setPan({
       x: Math.round((rect.width - currentMap.widthPx * nextZoom) / 2),
       y: Math.round((rect.height - currentMap.heightPx * nextZoom) / 2),
     });
-    setSrStatusMessage('Mapa ajustado e centralizado na tela.');
+    setSrStatusMessage('Mapa ajustado à janela.');
   }, [currentMap]);
 
   useEffect(() => {
-    fitMapToViewport();
-  }, [currentMap?.id]);
+    const id = requestAnimationFrame(() => fitMapToViewport());
+    return () => cancelAnimationFrame(id);
+  }, [currentMap?.id, currentMap?.widthPx, currentMap?.heightPx, isFullscreen, fitMapToViewport]);
+
+  const setZoomAnchoredCenter = useCallback((nextRaw: number) => {
+    const vp = viewportRef.current;
+    const clamped = Math.max(0.2, Math.min(2.5, Number(nextRaw.toFixed(2))));
+    if (!vp) {
+      setZoom(clamped);
+      return;
+    }
+    const cx = vp.clientWidth / 2;
+    const cy = vp.clientHeight / 2;
+    setZoom((prevZoom) => {
+      if (prevZoom === clamped) return prevZoom;
+      setPan((prevPan) => {
+        const wx = (cx - prevPan.x) / prevZoom;
+        const wy = (cy - prevPan.y) / prevZoom;
+        return {
+          x: Math.round(cx - wx * clamped),
+          y: Math.round(cy - wy * clamped),
+        };
+      });
+      return clamped;
+    });
+  }, []);
 
   // --- API Actions ---
   async function handleCreateMap(e: React.FormEvent) {
     e.preventDefault();
     if (!nmName.trim()) return;
-    const created = await apiFetch<{ id: string }>(`/api/adventures/${adventureId}/maps`, {
-      method: 'POST',
-      json: {
-        name: nmName.trim(),
-        mapType: nmType,
-        imageUrl: nmImageUrl,
-        gridSizePx: nmGridPx,
-        ambientLight: nmAmbient,
-        isActiveScene: true,
-        visibilityScope: 'public',
-      },
-    });
-    setNewMapOpen(false);
-    setNmName('');
-    setNmImageUrl(null);
-    await onRefresh();
-    setSelectedMapId(created.id);
+    setNmSubmitting(true);
+    try {
+      let uploadedUrl: string | null = null;
+      if (nmSelectedFile) {
+        uploadedUrl = await uploadMediaFile(
+          nmSelectedFile,
+          workspace.campaign.id,
+          'map',
+          nmRotateDeg
+        );
+      }
+
+      const created = await apiFetch<{ id: string }>(`/api/adventures/${adventureId}/maps`, {
+        method: 'POST',
+        json: {
+          name: nmName.trim(),
+          mapType: nmType,
+          imageUrl: uploadedUrl,
+          gridSizePx: nmGridPx,
+          ambientLight: nmAmbient,
+          isActiveScene: true,
+          visibilityScope: 'public',
+        },
+      });
+      setNewMapOpen(false);
+      setNmName('');
+      setNmSelectedFile(null);
+      if (nmPreviewLocalUrl) URL.revokeObjectURL(nmPreviewLocalUrl);
+      setNmPreviewLocalUrl(null);
+      setNmRotateDeg(0);
+      await onRefresh();
+      setSelectedMapId(created.id);
+    } finally {
+      setNmSubmitting(false);
+    }
+  }
+
+  async function handleRotateCurrentMap(degrees: 90 | 180 | 270 = 90) {
+    if (!currentMap || rotatingExistingMap) return;
+    setRotatingExistingMap(true);
+    try {
+      await apiFetch(`/api/maps/${currentMap.id}/rotate`, {
+        method: 'POST',
+        json: { degrees },
+      });
+      setSrStatusMessage('Imagem do mapa rotacionada em 90 graus.');
+      await onRefresh();
+    } finally {
+      setRotatingExistingMap(false);
+    }
   }
 
   async function handleSaveCalibration() {
@@ -692,7 +906,12 @@ export function MapWorkspacePanel({
     await onRefresh();
   }
 
-  async function commitTokenMove(token: MapTokenRecord, xCell: number, yCell: number, altPressed = false) {
+  async function commitTokenMove(
+    token: MapTokenRecord,
+    xCell: number,
+    yCell: number,
+    altPressed = false
+  ) {
     setMoveError(null);
     try {
       await apiFetch(`/api/tokens/${token.id}/move`, {
@@ -708,19 +927,6 @@ export function MapWorkspacePanel({
     } catch (err) {
       setMoveError(err instanceof Error ? err.message : 'Movimento bloqueado.');
     }
-  }
-
-  async function handlePlaceToken() {
-    if (!currentMap || !placeCreatureId) return;
-    await apiFetch(`/api/maps/${currentMap.id}/tokens`, {
-      method: 'POST',
-      json: {
-        creatureId: placeCreatureId,
-        xCell: 2,
-        yCell: 2,
-      },
-    });
-    await onRefresh();
   }
 
   async function commitBrushCells(cells: Array<{ cellX: number; cellY: number }>) {
@@ -751,10 +957,10 @@ export function MapWorkspacePanel({
   // --- Map Canvas Pointer Handlers ---
   function handleViewportPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (!currentMap) return;
+    setPinnedOpenPinId(null);
     const pt = clientPointToWorld(e.clientX, e.clientY);
     if (!pt) return;
 
-    // Middle mouse button or right-drag or Pan when clicking empty space in Select mode
     if (e.button === 1) {
       e.preventDefault();
       isPanningRef.current = true;
@@ -765,102 +971,98 @@ export function MapWorkspacePanel({
 
     if (e.button !== 0) return;
 
-    // GM Brush Painting (`paint_block`, `paint_env`, `erase_cell`)
-    if (
-      isGm &&
-      currentMap.mapType === 'tactical' &&
-      (gmTool === 'paint_block' || gmTool === 'paint_env' || gmTool === 'erase_cell')
-    ) {
+    // EDIT MODE ONLY TOOLS
+    if (isEditMode) {
       if (
-        pt.cellX >= 0 &&
-        pt.cellX < effectiveGridCols &&
-        pt.cellY >= 0 &&
-        pt.cellY < effectiveGridRows
+        currentMap.mapType === 'tactical' &&
+        (gmTool === 'paint_block' || gmTool === 'paint_env' || gmTool === 'erase_cell')
       ) {
-        isBrushingRef.current = true;
-        setPaintedCellsDraft([{ cellX: pt.cellX, cellY: pt.cellY }]);
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }
-      return;
-    }
-
-    // GM Draw Wall / Door (`draw_wall`, `draw_door`)
-    if (
-      isGm &&
-      currentMap.mapType === 'tactical' &&
-      (gmTool === 'draw_wall' || gmTool === 'draw_door')
-    ) {
-      const snapPt = { x: Math.round(pt.rawCellX), y: Math.round(pt.rawCellY) };
-      if (!wallAnchor) {
-        setWallAnchor(snapPt);
-      } else {
-        if (wallAnchor.x !== snapPt.x || wallAnchor.y !== snapPt.y) {
-          void apiFetch(`/api/maps/${currentMap.id}/walls`, {
-            method: 'POST',
-            json: {
-              x1: wallAnchor.x,
-              y1: wallAnchor.y,
-              x2: snapPt.x,
-              y2: snapPt.y,
-              blocksLight: true,
-              blocksMovement: true,
-              isDoor: gmTool === 'draw_door',
-              isOpen: false,
-            },
-          }).then(() => onRefresh());
+        if (
+          pt.cellX >= 0 &&
+          pt.cellX < effectiveGridCols &&
+          pt.cellY >= 0 &&
+          pt.cellY < effectiveGridRows
+        ) {
+          isBrushingRef.current = true;
+          setPaintedCellsDraft([{ cellX: pt.cellX, cellY: pt.cellY }]);
+          e.currentTarget.setPointerCapture(e.pointerId);
         }
-        setWallAnchor(null);
+        return;
       }
-      return;
-    }
 
-    // GM Drop Fixed Light Source (`add_light`)
-    if (isGm && currentMap.mapType === 'tactical' && gmTool === 'add_light') {
-      void apiFetch(`/api/maps/${currentMap.id}/lights`, {
-        method: 'POST',
-        json: {
-          label: 'Braseiro / Tocha de Parede',
-          xCell: pt.cellX + 0.5,
-          yCell: pt.cellY + 0.5,
-          brightRadiusCells: 4,
-          dimRadiusCells: 6,
-          color: '#fbbf24',
-        },
-      }).then(() => onRefresh());
-      return;
-    }
+      if (
+        currentMap.mapType === 'tactical' &&
+        (gmTool === 'draw_wall' || gmTool === 'draw_door')
+      ) {
+        const snapPt = { x: Math.round(pt.rawCellX), y: Math.round(pt.rawCellY) };
+        if (!wallAnchor) {
+          setWallAnchor(snapPt);
+        } else {
+          if (wallAnchor.x !== snapPt.x || wallAnchor.y !== snapPt.y) {
+            void apiFetch(`/api/maps/${currentMap.id}/walls`, {
+              method: 'POST',
+              json: {
+                x1: wallAnchor.x,
+                y1: wallAnchor.y,
+                x2: snapPt.x,
+                y2: snapPt.y,
+                blocksLight: true,
+                blocksMovement: true,
+                isDoor: gmTool === 'draw_door',
+                isOpen: false,
+              },
+            }).then(() => onRefresh());
+          }
+          setWallAnchor(null);
+        }
+        return;
+      }
 
-    // GM Macro Fog Reveal (`macro_reveal`)
-    if (isGm && currentMap.mapType === 'macro' && gmTool === 'macro_reveal') {
-      void apiFetch(`/api/maps/${currentMap.id}/macro-reveal`, {
-        method: 'POST',
-        json: {
-          action: 'add',
-          targetUserIds: macroRevealTargetUid === 'all' ? [] : [macroRevealTargetUid],
-          shape: {
-            kind: 'circle',
-            xPct: pt.xPct,
-            yPct: pt.yPct,
-            radiusPct: macroRevealRadius,
+      if (currentMap.mapType === 'tactical' && gmTool === 'add_light') {
+        void apiFetch(`/api/maps/${currentMap.id}/lights`, {
+          method: 'POST',
+          json: {
+            label: 'Braseiro / Tocha de Parede',
+            xCell: pt.cellX + 0.5,
+            yCell: pt.cellY + 0.5,
+            brightRadiusCells: 4,
+            dimRadiusCells: 6,
+            color: '#fbbf24',
           },
-        },
-      }).then(() => onRefresh());
-      return;
+        }).then(() => onRefresh());
+        return;
+      }
+
+      if (currentMap.mapType === 'macro' && gmTool === 'macro_reveal') {
+        void apiFetch(`/api/maps/${currentMap.id}/macro-reveal`, {
+          method: 'POST',
+          json: {
+            action: 'add',
+            targetUserIds: macroRevealTargetUid === 'all' ? [] : [macroRevealTargetUid],
+            shape: {
+              kind: 'circle',
+              xPct: pt.xPct,
+              yPct: pt.yPct,
+              radiusPct: macroRevealRadius,
+            },
+          },
+        }).then(() => onRefresh());
+        return;
+      }
+
+      if (gmTool === 'add_pin') {
+        setNewPinCoords({ xPct: pt.xPct, yPct: pt.yPct });
+        setPinTitle('');
+        setPinDesc('');
+        setPinType(currentMap.mapType === 'macro' ? 'portal' : 'location');
+        return;
+      }
     }
 
-    // GM Drop Pin (`add_pin`)
-    if (isGm && gmTool === 'add_pin') {
-      setNewPinCoords({ xPct: pt.xPct, yPct: pt.yPct });
-      setPinTitle('');
-      setPinDesc('');
-      setPinType(currentMap.mapType === 'macro' ? 'portal' : 'loot_container');
-      return;
-    }
-
-    // Single-tap / click-to-move selected token on Tactical Map when clicking a reachable cell!
+    // PLAY MODE (or Select tool in Edit Mode): Single-click/tap on reachable cell moves selected token!
     if (
       currentMap.mapType === 'tactical' &&
-      gmTool === 'select' &&
+      (!isEditMode || gmTool === 'select') &&
       selectedToken &&
       (isGm ||
         selectedToken.controllerUserId === currentUserId ||
@@ -883,7 +1085,7 @@ export function MapWorkspacePanel({
       }
     }
 
-    // Otherwise start panning the 2D map surface!
+    // Pan 2D Map Surface
     isPanningRef.current = true;
     panOriginRef.current = { startX: e.clientX, startY: e.clientY, panX: pan.x, panY: pan.y };
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -945,7 +1147,6 @@ export function MapWorkspacePanel({
     }
   }
 
-  // Draggable Grid Calibrator Handle Logic (compliant with `drag` guide)
   function clampCalibratorPosition(nextLeft: number, nextTop: number) {
     const vp = viewportRef.current;
     const panel = calPanelRef.current;
@@ -966,20 +1167,141 @@ export function MapWorkspacePanel({
     return !rawMapTokens.some((t) => t.creatureId === c.id);
   });
 
+  // Zoom-compensated line thickness so grid stays crisp at ANY window size or fullscreen zoom!
+  const gridStrokeWidth = Math.max(
+    1.15,
+    Number(((isCalibrating ? 2.2 : 1.35) / Math.min(1, zoom)).toFixed(2))
+  );
+  const gridOpacity = isCalibrating
+    ? Math.max(0.58, calOpacity)
+    : Math.max(0.18, currentMap?.gridStyle.opacity ?? 0.34);
+
+  // Counter-scale factor so Tactical Pins & Door toggles keep crisp readable proportions
+  const pinInvScale = Math.max(0.65, Math.min(2.4, Number((1 / zoom).toFixed(2))));
+
+  const renderPinMarker = (pin: MapPinViewRecord) => {
+    const pxX = (pin.xPct / 100) * (currentMap?.widthPx ?? 1000);
+    const pxY = (pin.yPct / 100) * (currentMap?.heightPx ?? 1000);
+    const isCardOpen = hoveredPinId === pin.id || pinnedOpenPinId === pin.id;
+
+    return (
+      <div
+        key={pin.id}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerEnter={() => setHoveredPinId(pin.id)}
+        onPointerLeave={() => setHoveredPinId((cur) => (cur === pin.id ? null : cur))}
+        className="rpg-map-pin-wrap"
+        style={{
+          position: 'absolute',
+          left: `${pxX}px`,
+          top: `${pxY}px`,
+          transform: `translate(-50%, -100%) scale(${pinInvScale})`,
+          transformOrigin: '50% 100%',
+          zIndex: isCardOpen ? 38 : 32,
+        }}
+      >
+        {/* Hover / Focus / Tap Card matching RPG Desk Visual Identity */}
+        {isCardOpen && (
+          <div role="tooltip" className="rpg-map-pin-card flex flex-col gap-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <strong className="font-display text-xs tracking-wide whitespace-nowrap">
+                {pin.title}
+              </strong>
+              {pin.visibilityScope === 'gm_only' && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                  style={{ background: 'var(--accent-amber-soft)', color: 'var(--accent-amber)' }}
+                >
+                  GM
+                </span>
+              )}
+            </div>
+
+            {pin.description && (
+              <p className="m-0 text-[11px] leading-snug" style={{ color: 'var(--fg-secondary)' }}>
+                {pin.description}
+              </p>
+            )}
+
+            {(pin.linkedMapId || isEditMode) && (
+              <div className="flex items-center justify-end gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                {pin.linkedMapId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMapId(pin.linkedMapId)}
+                    className="px-2 py-1 rounded-lg font-bold text-[11px] cursor-pointer"
+                    style={{
+                      background: 'var(--accent-amber)',
+                      color: 'var(--accent-amber-fg)',
+                    }}
+                  >
+                    Abrir Mapa
+                  </button>
+                )}
+
+                {isEditMode && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void apiFetch(`/api/pins/${pin.id}`, { method: 'DELETE' }).then(() =>
+                        onRefresh()
+                      )
+                    }
+                    aria-label={`Remover marcador ${pin.title}`}
+                    className="px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--status-err)',
+                      background: 'var(--bg-elevated)',
+                    }}
+                  >
+                    <Trash2 size={11} aria-hidden="true" />
+                    <span>Excluir</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Clean Tactical Grimório Crest Pin Button */}
+        <button
+          type="button"
+          aria-label={pin.title}
+          onFocus={() => setHoveredPinId(pin.id)}
+          onBlur={() => setHoveredPinId((cur) => (cur === pin.id ? null : cur))}
+          onClick={() => {
+            setPinnedOpenPinId((cur) => (cur === pin.id ? null : pin.id));
+          }}
+          className="rpg-map-pin-btn"
+        >
+          {renderPinGlyph(pin.pinType)}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <section
-      className="cq-panel rounded-2xl border p-3.5 md:p-4 flex flex-col gap-3 text-xs"
-      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      ref={panelSectionRef}
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 w-dvw h-dvh p-3 sm:p-4 flex flex-col gap-2.5 text-xs overflow-hidden'
+          : 'cq-panel rounded-2xl border p-3.5 md:p-4 flex flex-col gap-3 text-xs'
+      }
+      style={{
+        background: 'var(--bg-surface)',
+        borderColor: 'var(--border-subtle)',
+      }}
     >
-      {/* Screen-Reader Polite Live Region for Toolbar & Drag Actions */}
       <p role="status" aria-live="polite" className="sr-only">
         {srStatusMessage}
       </p>
 
       {/* ====================================================================
-          1. TOP SCENE BAR (Map Selector, Active Scene, View-as-Player Audit)
+          1. TOP HEADER BAR: Map Selector + [Modo Jogo | Modo Edição] + Fullscreen
          ==================================================================== */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <Compass size={16} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
           <select
@@ -1002,6 +1324,57 @@ export function MapWorkspacePanel({
             )}
           </select>
 
+          {/* GM Dual Mode Switcher: MODO JOGO vs MODO EDIÇÃO */}
+          {isGm && currentMap && (
+            <div
+              role="group"
+              aria-label="Alternar entre Modo Jogo e Modo Edição do mapa"
+              className="inline-flex rounded-xl border p-0.5"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-strong)' }}
+            >
+              <button
+                type="button"
+                aria-pressed={workspaceMode === 'play'}
+                onClick={() => switchWorkspaceMode('play')}
+                className="px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  background: workspaceMode === 'play' ? 'var(--accent-amber)' : 'transparent',
+                  color:
+                    workspaceMode === 'play' ? 'var(--accent-amber-fg)' : 'var(--fg-secondary)',
+                }}
+              >
+                <Gamepad2 size={14} aria-hidden="true" />
+                <span>Modo Jogo</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={workspaceMode === 'edit'}
+                onClick={() => switchWorkspaceMode('edit')}
+                className="px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  background: workspaceMode === 'edit' ? 'var(--accent-amber)' : 'transparent',
+                  color:
+                    workspaceMode === 'edit' ? 'var(--accent-amber-fg)' : 'var(--fg-secondary)',
+                }}
+              >
+                <Wrench size={14} aria-hidden="true" />
+                <span>Modo Edição</span>
+              </button>
+            </div>
+          )}
+
+          {isGm && (
+            <button
+              type="button"
+              onClick={() => setNewMapOpen(true)}
+              className="px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1 cursor-pointer"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-strong)' }}
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>Novo Mapa</span>
+            </button>
+          )}
+
           {isGm && currentMap && !currentMap.isActiveScene && (
             <button
               type="button"
@@ -1018,24 +1391,12 @@ export function MapWorkspacePanel({
                 color: 'var(--accent-amber)',
               }}
             >
-              Ativar Cena p/ Mesa
-            </button>
-          )}
-
-          {isGm && (
-            <button
-              type="button"
-              onClick={() => setNewMapOpen(true)}
-              className="px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 cursor-pointer"
-              style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>Novo Mapa</span>
+              Ativar p/ Mesa
             </button>
           )}
         </div>
 
-        {/* GM Audit Vision ("Visualizar como Jogador X") & GPU Toggle */}
+        {/* Right Header Controls: Audit Vision + GPU + Fullscreen */}
         <div className="flex flex-wrap items-center gap-2">
           {isGm && currentMap && (
             <label className="flex items-center gap-1.5">
@@ -1054,10 +1415,10 @@ export function MapWorkspacePanel({
                     auditUserId !== 'gm_all' ? 'var(--accent-amber)' : 'var(--border-subtle)',
                 }}
               >
-                <option value="gm_all">Visão: Mestre (Onisciente)</option>
+                <option value="gm_all">Visão: Mestre</option>
                 {campaignPlayers.map((pl) => (
                   <option key={pl.userId} value={pl.userId}>
-                    Visualizar como: {pl.displayName}
+                    Como: {pl.displayName}
                   </option>
                 ))}
               </select>
@@ -1071,367 +1432,89 @@ export function MapWorkspacePanel({
               onClick={() => setGpuQuality((q) => (q === 'ultra' ? 'eco' : 'ultra'))}
               className="rpg-tool-btn border"
               style={{ borderColor: 'var(--border-subtle)' }}
-              title="Alternar entre iluminação/clima WebGL2 Ultra GPU e modo Econômico"
+              title="Alternar entre iluminação/clima WebGL2 Ultra GPU e modo Leve"
             >
               <Sparkles size={13} aria-hidden="true" />
               <span>{gpuQuality === 'ultra' ? 'GPU Ultra' : 'Modo Leve'}</span>
+            </button>
+          )}
+
+          {currentMap && (
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer"
+              style={{
+                background: isFullscreen ? 'var(--accent-amber)' : 'var(--bg-elevated)',
+                borderColor: isFullscreen ? 'var(--accent-amber)' : 'var(--border-strong)',
+                color: isFullscreen ? 'var(--accent-amber-fg)' : 'var(--fg-primary)',
+              }}
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize size={14} aria-hidden="true" />
+                  <span>Sair Tela Cheia</span>
+                </>
+              ) : (
+                <>
+                  <Maximize size={14} aria-hidden="true" />
+                  <span>Tela Cheia</span>
+                </>
+              )}
             </button>
           )}
         </div>
       </div>
 
       {/* ====================================================================
-          2. ACCESSIBLE GM & CAMERA TOOLBAR (`role="toolbar"`)
+          2A. MODO JOGO BAR (Clean Gameplay Controls Only!)
          ==================================================================== */}
-      {currentMap && (
-        <div
-          ref={toolbarRef}
-          role="toolbar"
-          {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-          aria-label="Ferramentas do mapa e câmera"
-          className="rpg-toolbar"
-        >
-          {isGm && (
-            <>
-              <div role="group" aria-label="Modo de edição do mapa">
-                <button
-                  type="button"
-                  aria-pressed={gmTool === 'select'}
-                  onClick={() => setGmTool('select')}
-                  className="rpg-tool-btn"
-                  title="Selecionar e mover tokens"
-                >
-                  <MousePointer size={13} aria-hidden="true" />
-                  <span>Mover</span>
-                </button>
-
-                {currentMap.mapType === 'tactical' && (
-                  <>
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'calibrate'}
-                      onClick={() => setGmTool((t) => (t === 'calibrate' ? 'select' : 'calibrate'))}
-                      className="rpg-tool-btn"
-                      title="Calibrar tamanho e alinhamento X/Y do grid"
-                    >
-                      <Grid size={13} aria-hidden="true" />
-                      <span>Calibrar Grid</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'paint_block'}
-                      onClick={() => setGmTool('paint_block')}
-                      className="rpg-tool-btn"
-                      title="Pintar muralhas e células bloqueadas"
-                    >
-                      <Paintbrush size={13} aria-hidden="true" />
-                      <span>Bloqueio</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'paint_env'}
-                      onClick={() => setGmTool('paint_env')}
-                      className="rpg-tool-btn"
-                      title="Pintar zona ambiental nas células"
-                    >
-                      <Layers size={13} aria-hidden="true" />
-                      <span>Zona Clima</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'erase_cell'}
-                      onClick={() => setGmTool('erase_cell')}
-                      className="rpg-tool-btn"
-                      title="Limpar células pintadas"
-                    >
-                      <Eraser size={13} aria-hidden="true" />
-                      <span>Limpar</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'draw_wall'}
-                      onClick={() => {
-                        setWallAnchor(null);
-                        setGmTool('draw_wall');
-                      }}
-                      className="rpg-tool-btn"
-                      title="Desenhar parede fina entre dois pontos"
-                    >
-                      <span>Parede</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'draw_door'}
-                      onClick={() => {
-                        setWallAnchor(null);
-                        setGmTool('draw_door');
-                      }}
-                      className="rpg-tool-btn"
-                      title="Desenhar porta interativa entre dois pontos"
-                    >
-                      <DoorClosed size={13} aria-hidden="true" />
-                      <span>Porta</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmTool === 'add_light'}
-                      onClick={() => setGmTool('add_light')}
-                      className="rpg-tool-btn"
-                      title="Posicionar fonte de luz fixa"
-                    >
-                      <Flame size={13} aria-hidden="true" />
-                      <span>Luz</span>
-                    </button>
-                  </>
-                )}
-
-                {currentMap.mapType === 'macro' && (
-                  <button
-                    type="button"
-                    aria-pressed={gmTool === 'macro_reveal'}
-                    onClick={() => setGmTool('macro_reveal')}
-                    className="rpg-tool-btn"
-                    title="Revelar região do Mapa Macro por jogador"
-                  >
-                    <Sun size={13} aria-hidden="true" />
-                    <span>Revelar Névoa</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  aria-pressed={gmTool === 'add_pin'}
-                  onClick={() => setGmTool('add_pin')}
-                  className="rpg-tool-btn"
-                  title="Adicionar pino ou portal no mapa"
-                >
-                  <MapPin size={13} aria-hidden="true" />
-                  <span>Pino</span>
-                </button>
-              </div>
-
-              <span role="separator" aria-orientation="vertical" />
-
-              {currentMap.mapType === 'tactical' && (
-                <>
-                  <div role="group" aria-label="Regras de ocupação e iluminação">
-                    <button
-                      type="button"
-                      aria-pressed={currentMap.occupationMode === 'blocked'}
-                      onClick={() =>
-                        void handlePatchMapQuick(
-                          {
-                            occupationMode:
-                              currentMap.occupationMode === 'blocked' ? 'free' : 'blocked',
-                          },
-                          'Modo de ocupação alterado.'
-                        )
-                      }
-                      className="rpg-tool-btn"
-                      title="Alternar ocupação de célula (Bloqueada vs Livre)"
-                    >
-                      <Lock size={13} aria-hidden="true" />
-                      <span>Ocup. Bloqueada</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-pressed={gmMoveOverride}
-                      onClick={() => setGmMoveOverride((v) => !v)}
-                      className="rpg-tool-btn"
-                      title="Mover qualquer token ignorando paredes e alcance (ou segure Alt)"
-                    >
-                      <ShieldAlert size={13} aria-hidden="true" />
-                      <span>Override GM</span>
-                    </button>
-                  </div>
-
-                  <span role="separator" aria-orientation="vertical" />
-                </>
-              )}
-            </>
-          )}
-
-          {/* Accessible Single-Pointer Camera Pan & Zoom Controls */}
-          <div role="group" aria-label="Navegação e zoom do mapa">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
-              aria-label="Aumentar zoom"
-              title="Aumentar zoom"
-              className="rpg-tool-btn"
-            >
-              <ZoomIn size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.15).toFixed(2))))}
-              aria-label="Reduzir zoom"
-              title="Reduzir zoom"
-              className="rpg-tool-btn"
-            >
-              <ZoomOut size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setPan((p) => ({ ...p, x: p.x + 80 }))}
-              aria-label="Mover visão para esquerda"
-              title="Mover visão para esquerda"
-              className="rpg-tool-btn"
-            >
-              <ArrowLeft size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setPan((p) => ({ ...p, x: p.x - 80 }))}
-              aria-label="Mover visão para direita"
-              title="Mover visão para direita"
-              className="rpg-tool-btn"
-            >
-              <ArrowRight size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setPan((p) => ({ ...p, y: p.y + 80 }))}
-              aria-label="Mover visão para cima"
-              title="Mover visão para cima"
-              className="rpg-tool-btn"
-            >
-              <ArrowUp size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setPan((p) => ({ ...p, y: p.y - 80 }))}
-              aria-label="Mover visão para baixo"
-              title="Mover visão para baixo"
-              className="rpg-tool-btn"
-            >
-              <ArrowDown size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={fitMapToViewport}
-              aria-label="Ajustar mapa à tela"
-              title="Ajustar mapa à tela"
-              className="rpg-tool-btn"
-            >
-              <Maximize2 size={14} aria-hidden="true" />
-              <span>Ajustar</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Sub-bar for Ambient Light / Environmental Brush / Macro Target */}
-      {isGm && currentMap && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          {currentMap.mapType === 'tactical' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5">
-                <span style={{ color: 'var(--fg-muted)' }}>Luz Ambiente:</span>
-                <select
-                  value={currentMap.ambientLight}
-                  onChange={(e) =>
-                    void handlePatchMapQuick(
-                      { ambientLight: e.target.value },
-                      'Iluminação ambiente atualizada.'
-                    )
-                  }
-                  className="px-2.5 py-1 rounded-lg border font-semibold"
-                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
-                >
-                  <option value="bright">☀️ Claro (Dia / Salão Iluminado)</option>
-                  <option value="dim">🕯️ Penumbra</option>
-                  <option value="dark">🌑 Escuridão Total (Exige Tocha / Infravisão)</option>
-                </select>
-              </label>
-
-              {gmTool === 'paint_env' && (
+      {currentMap && !isEditMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            {isGm && currentMap.mapType === 'tactical' && (
+              <>
                 <label className="flex items-center gap-1.5">
-                  <span style={{ color: 'var(--fg-muted)' }}>Estado da Zona:</span>
+                  <span style={{ color: 'var(--fg-muted)' }}>Luz da Cena:</span>
                   <select
-                    value={brushEnvId}
-                    onChange={(e) => setBrushEnvId(e.target.value)}
+                    value={currentMap.ambientLight}
+                    onChange={(e) =>
+                      void handlePatchMapQuick(
+                        { ambientLight: e.target.value },
+                        'Iluminação ambiente atualizada.'
+                      )
+                    }
                     className="px-2.5 py-1 rounded-lg border font-semibold"
                     style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
                   >
-                    <option value="">Terreno Marcado (Sem Efeito Obrigatório)</option>
-                    {stage2.environmentStates.map((env) => (
-                      <option key={env.id} value={env.id}>
-                        {env.name}
-                      </option>
-                    ))}
+                    <option value="bright">☀️ Claro</option>
+                    <option value="dim">🕯️ Penumbra</option>
+                    <option value="dark">🌑 Escuridão (Tocha/Infravisão)</option>
                   </select>
                 </label>
-              )}
 
-              {(gmTool === 'draw_wall' || gmTool === 'draw_door') && (
-                <span style={{ color: 'var(--accent-amber)' }}>
-                  {wallAnchor
-                    ? `Ponto inicial (${wallAnchor.x}, ${wallAnchor.y}) — clique no ponto final!`
-                    : 'Clique em uma interseção do grid para iniciar o segmento.'}
-                </span>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5">
-                <span style={{ color: 'var(--fg-muted)' }}>Revelar Névoa para:</span>
-                <select
-                  value={macroRevealTargetUid}
-                  onChange={(e) => setMacroRevealTargetUid(e.target.value)}
-                  className="px-2.5 py-1 rounded-lg border font-semibold"
-                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                <button
+                  type="button"
+                  aria-pressed={gmMoveOverride}
+                  onClick={() => setGmMoveOverride((v) => !v)}
+                  className="rpg-tool-btn border"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                  title="Mover qualquer token livremente durante a narração (ou segure Alt)"
                 >
-                  <option value="all">Todos os Jogadores da Campanha</option>
-                  {campaignPlayers.map((pl) => (
-                    <option key={pl.userId} value={pl.userId}>
-                      Apenas {pl.displayName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <ShieldAlert size={13} aria-hidden="true" />
+                  <span>Mover Livre (GM)</span>
+                </button>
+              </>
+            )}
 
-              <label className="flex items-center gap-1.5">
-                <span style={{ color: 'var(--fg-muted)' }}>Raio (%):</span>
-                <input
-                  type="number"
-                  min={4}
-                  max={60}
-                  value={macroRevealRadius}
-                  onChange={(e) => setMacroRevealRadius(Number(e.target.value) || 15)}
-                  className="w-16 px-2 py-1 rounded-lg border font-mono-tabular"
-                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
-                />
-              </label>
+            {!isGm && currentMap.mapType === 'tactical' && (
+              <span style={{ color: 'var(--fg-muted)' }}>
+                Selecione seu token para ver o alcance verde e arraste (ou clique na célula) para mover.
+              </span>
+            )}
+          </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  void apiFetch(`/api/maps/${currentMap.id}/macro-reveal`, {
-                    method: 'POST',
-                    json: {
-                      action: 'clear',
-                      targetUserIds:
-                        macroRevealTargetUid === 'all' ? [] : [macroRevealTargetUid],
-                    },
-                  }).then(() => onRefresh())
-                }
-                className="px-2.5 py-1 rounded-lg border cursor-pointer"
-                style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
-              >
-                Cobrir Névoa Novamente
-              </button>
-            </div>
-          )}
-
-          {/* Quick Token Placement onto Tactical Grid */}
+          {/* Place Creature into Play */}
           {currentMap.mapType === 'tactical' && unplacedCreatures.length > 0 && (
             <div className="flex items-center gap-1.5">
               <select
@@ -1460,16 +1543,300 @@ export function MapWorkspacePanel({
                 className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
                 style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
               >
-                + No Mapa
+                + Posicionar Token
               </button>
             </div>
           )}
         </div>
       )}
 
+      {/* ====================================================================
+          2B. MODO EDIÇÃO TOOLBAR (Environment & Map Preparation Tools Only!)
+         ==================================================================== */}
+      {currentMap && isEditMode && (
+        <div className="flex flex-col gap-2 shrink-0">
+          <div
+            ref={toolbarRef}
+            role="toolbar"
+            {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
+            aria-label="Ferramentas de preparação e edição do mapa"
+            className="rpg-toolbar"
+          >
+            <div role="group" aria-label="Ferramentas de desenho e calibração">
+              <button
+                type="button"
+                aria-pressed={gmTool === 'select'}
+                onClick={() => setGmTool('select')}
+                className="rpg-tool-btn"
+                title="Selecionar e testar tokens"
+              >
+                <MousePointer size={13} aria-hidden="true" />
+                <span>Selecionar</span>
+              </button>
+
+              {currentMap.mapType === 'tactical' && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'calibrate'}
+                    onClick={() => setGmTool((t) => (t === 'calibrate' ? 'select' : 'calibrate'))}
+                    className="rpg-tool-btn"
+                    title="Calibrar tamanho e alinhamento X/Y do grid"
+                  >
+                    <Grid size={13} aria-hidden="true" />
+                    <span>Calibrar Grid</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'paint_block'}
+                    onClick={() => setGmTool('paint_block')}
+                    className="rpg-tool-btn"
+                    title="Pintar quadrantes bloqueados (paredes de castelo)"
+                  >
+                    <Paintbrush size={13} aria-hidden="true" />
+                    <span>Pincel Bloqueio</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'paint_env'}
+                    onClick={() => setGmTool('paint_env')}
+                    className="rpg-tool-btn"
+                    title="Pintar zona ambiental nas células"
+                  >
+                    <Layers size={13} aria-hidden="true" />
+                    <span>Zona Clima</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'erase_cell'}
+                    onClick={() => setGmTool('erase_cell')}
+                    className="rpg-tool-btn"
+                    title="Apagar células bloqueadas ou ambientais"
+                  >
+                    <Eraser size={13} aria-hidden="true" />
+                    <span>Borracha</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'draw_wall'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('draw_wall');
+                    }}
+                    className="rpg-tool-btn"
+                    title="Desenhar parede fina entre dois pontos"
+                  >
+                    <span>Parede Fina</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'draw_door'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('draw_door');
+                    }}
+                    className="rpg-tool-btn"
+                    title="Desenhar porta interativa entre dois pontos"
+                  >
+                    <DoorClosed size={13} aria-hidden="true" />
+                    <span>Porta</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'add_light'}
+                    onClick={() => setGmTool('add_light')}
+                    className="rpg-tool-btn"
+                    title="Posicionar braseiro ou luz fixa"
+                  >
+                    <Flame size={13} aria-hidden="true" />
+                    <span>Luz Fixa</span>
+                  </button>
+                </>
+              )}
+
+              {currentMap.mapType === 'macro' && (
+                <button
+                  type="button"
+                  aria-pressed={gmTool === 'macro_reveal'}
+                  onClick={() => setGmTool('macro_reveal')}
+                  className="rpg-tool-btn"
+                  title="Revelar região do Mapa Macro por jogador"
+                >
+                  <Sun size={13} aria-hidden="true" />
+                  <span>Revelar Névoa</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                aria-pressed={gmTool === 'add_pin'}
+                onClick={() => setGmTool('add_pin')}
+                className="rpg-tool-btn"
+                title="Posicionar marcador ou portal"
+              >
+                <MapPin size={13} aria-hidden="true" />
+                <span>Novo Pino</span>
+              </button>
+            </div>
+
+            <span role="separator" aria-orientation="vertical" />
+
+            <div role="group" aria-label="Imagem e regras estruturais do mapa">
+              <button
+                type="button"
+                onClick={() => void handleRotateCurrentMap(90)}
+                aria-disabled={rotatingExistingMap}
+                className="rpg-tool-btn"
+                title="Girar a imagem do mapa em +90°"
+              >
+                <RotateCw size={13} aria-hidden="true" />
+                <span>{rotatingExistingMap ? 'Girando...' : 'Girar +90°'}</span>
+              </button>
+
+              {currentMap.mapType === 'tactical' && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={currentMap.gridStyle.visible}
+                    onClick={() =>
+                      void handlePatchMapQuick(
+                        {
+                          gridStyle: {
+                            ...currentMap.gridStyle,
+                            visible: !currentMap.gridStyle.visible,
+                          },
+                        },
+                        'Visibilidade do grid atualizada.'
+                      )
+                    }
+                    className="rpg-tool-btn"
+                    title="Mostrar ou ocultar as linhas do grid"
+                  >
+                    <Grid size={13} aria-hidden="true" />
+                    <span>Exibir Grid</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={currentMap.occupationMode === 'blocked'}
+                    onClick={() =>
+                      void handlePatchMapQuick(
+                        {
+                          occupationMode:
+                            currentMap.occupationMode === 'blocked' ? 'free' : 'blocked',
+                        },
+                        'Regra de ocupação de célula atualizada.'
+                      )
+                    }
+                    className="rpg-tool-btn"
+                    title="Alternar ocupação de célula (Bloqueada vs Livre)"
+                  >
+                    <Lock size={13} aria-hidden="true" />
+                    <span>Ocup. Bloqueada</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Contextual Edit Options Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <span style={{ color: 'var(--accent-amber)' }}>
+              🛠️ <strong>Modo Edição ativo:</strong> quadrantes bloqueados em vermelho ficam visíveis apenas aqui (ocultos no Modo Jogo).
+            </span>
+
+            {currentMap.mapType === 'tactical' && gmTool === 'paint_env' && (
+              <label className="flex items-center gap-1.5">
+                <span style={{ color: 'var(--fg-muted)' }}>Estado da Zona:</span>
+                <select
+                  value={brushEnvId}
+                  onChange={(e) => setBrushEnvId(e.target.value)}
+                  className="px-2.5 py-1 rounded-lg border font-semibold"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <option value="">Terreno Marcado (Sem Efeito Obrigatório)</option>
+                  {stage2.environmentStates.map((env) => (
+                    <option key={env.id} value={env.id}>
+                      {env.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {currentMap.mapType === 'tactical' &&
+              (gmTool === 'draw_wall' || gmTool === 'draw_door') && (
+                <span className="font-semibold" style={{ color: 'var(--fg-primary)' }}>
+                  {wallAnchor
+                    ? `Ponto inicial (${wallAnchor.x}, ${wallAnchor.y}) — clique no ponto final!`
+                    : 'Clique em uma interseção do grid para iniciar a parede/porta.'}
+                </span>
+              )}
+
+            {currentMap.mapType === 'macro' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5">
+                  <span style={{ color: 'var(--fg-muted)' }}>Revelar p/:</span>
+                  <select
+                    value={macroRevealTargetUid}
+                    onChange={(e) => setMacroRevealTargetUid(e.target.value)}
+                    className="px-2.5 py-1 rounded-lg border font-semibold"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <option value="all">Todos os Jogadores</option>
+                    {campaignPlayers.map((pl) => (
+                      <option key={pl.userId} value={pl.userId}>
+                        Apenas {pl.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-1.5">
+                  <span style={{ color: 'var(--fg-muted)' }}>Raio (%):</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={60}
+                    value={macroRevealRadius}
+                    onChange={(e) => setMacroRevealRadius(Number(e.target.value) || 15)}
+                    className="w-16 px-2 py-1 rounded-lg border font-mono-tabular"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void apiFetch(`/api/maps/${currentMap.id}/macro-reveal`, {
+                      method: 'POST',
+                      json: {
+                        action: 'clear',
+                        targetUserIds:
+                          macroRevealTargetUid === 'all' ? [] : [macroRevealTargetUid],
+                      },
+                    }).then(() => onRefresh())
+                  }
+                  className="px-2.5 py-1 rounded-lg border cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+                >
+                  Cobrir Névoa
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {moveError && (
         <div
-          className="px-3 py-2 rounded-xl border font-semibold"
+          className="px-3 py-2 rounded-xl border font-semibold shrink-0"
           style={{
             background: 'rgba(239, 68, 68, 0.12)',
             borderColor: 'var(--status-err)',
@@ -1481,18 +1848,18 @@ export function MapWorkspacePanel({
       )}
 
       {/* ====================================================================
-          3. INTERACTIVE MAP VIEWPORT (Macro & Tactical + WebGL2 Overlay)
+          3. INTERACTIVE MAP VIEWPORT + DEDICATED FLOATING ZOOM BAR
          ==================================================================== */}
       {!currentMap ? (
         <div
-          className="rounded-2xl border p-10 text-center flex flex-col items-center gap-3"
+          className="rounded-2xl border p-10 text-center flex flex-col items-center justify-center gap-3 flex-1"
           style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
         >
           <Compass size={32} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
           <strong className="font-display text-base">Nenhum mapa configurado ainda</strong>
           <p className="max-w-md m-0" style={{ color: 'var(--fg-muted)' }}>
             {isGm
-              ? 'Suba a planta de um castelo/masmorra ou crie um Mapa Macro regional para começar a explorar com iluminação dinâmica e névoa individual.'
+              ? 'Suba a planta de um castelo/masmorra (podendo girar a imagem na importação) ou crie um Mapa Macro regional.'
               : 'Aguarde o Mestre ativar a cena do mapa para a mesa.'}
           </p>
           {isGm && (
@@ -1512,24 +1879,18 @@ export function MapWorkspacePanel({
           role="region"
           aria-label={`Superfície interativa do mapa ${currentMap.name}`}
           tabIndex={0}
-          onWheel={(e) => {
-            e.preventDefault();
-            const delta = e.deltaY < 0 ? 0.1 : -0.1;
-            setZoom((z) => Math.max(0.25, Math.min(2.4, Number((z + delta).toFixed(2)))));
-          }}
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
           onPointerUp={handleViewportPointerUp}
-          className="relative rounded-2xl border overflow-hidden select-none"
+          className="relative rounded-2xl border overflow-hidden select-none flex-1"
           style={{
-            height: 'clamp(360px, 60dvh, 720px)',
+            height: isFullscreen ? '100%' : 'clamp(380px, 62dvh, 760px)',
+            minHeight: isFullscreen ? '260px' : '380px',
             background: '#090b10',
-            borderColor: 'var(--border-strong)',
+            borderColor: isEditMode ? 'var(--accent-amber)' : 'var(--border-strong)',
             touchAction: 'none',
-            cursor:
-              gmTool === 'select'
-                ? 'grab'
-                : 'crosshair',
+            overscrollBehavior: 'contain',
+            cursor: !isEditMode || gmTool === 'select' ? 'grab' : 'crosshair',
           }}
         >
           {/* Transformed World Plane */}
@@ -1548,7 +1909,6 @@ export function MapWorkspacePanel({
                   : 'repeating-linear-gradient(45deg, #1b202c 0px, #1b202c 14px, #171c26 14px, #171c26 28px)',
             }}
           >
-            {/* Base Uploaded Image (if provided) */}
             {currentMap.imageUrl && (
               <img
                 src={currentMap.imageUrl}
@@ -1568,43 +1928,37 @@ export function MapWorkspacePanel({
             {/* TACTICAL LAYERS */}
             {currentMap.mapType === 'tactical' && (
               <>
-                {/* SVG Grid + Cell Overrides + Reachable Highlight + Thin Walls */}
                 <svg
                   width={currentMap.widthPx}
                   height={currentMap.heightPx}
                   style={{ position: 'absolute', inset: 0, zIndex: 10, pointerEvents: 'none' }}
                 >
-                  <defs>
-                    <pattern
-                      id="rpgGridPattern"
-                      x={effectiveOffX}
-                      y={effectiveOffY}
-                      width={effectiveSizePx}
-                      height={effectiveSizePx}
-                      patternUnits="userSpaceOnUse"
+                  {/* Crisp Explicit Vector Grid Lines (Always sharp at Fullscreen & Half-screen!) */}
+                  {(currentMap.gridStyle.visible || isCalibrating) && (
+                    <g
+                      stroke={currentMap.gridStyle.color}
+                      strokeOpacity={gridOpacity}
+                      strokeWidth={gridStrokeWidth}
                     >
-                      <path
-                        d={`M ${effectiveSizePx} 0 L 0 0 0 ${effectiveSizePx}`}
-                        fill="none"
-                        stroke={currentMap.gridStyle.color}
-                        strokeOpacity={
-                          gmTool === 'calibrate'
-                            ? Math.max(0.55, calOpacity)
-                            : currentMap.gridStyle.opacity
-                        }
-                        strokeWidth={gmTool === 'calibrate' ? 2 : 1.2}
-                      />
-                    </pattern>
-                  </defs>
-
-                  {currentMap.gridStyle.visible && (
-                    <rect
-                      x={effectiveOffX}
-                      y={effectiveOffY}
-                      width={effectiveGridCols * effectiveSizePx}
-                      height={effectiveGridRows * effectiveSizePx}
-                      fill="url(#rpgGridPattern)"
-                    />
+                      {gridVerticalXCoords.map((x, idx) => (
+                        <line
+                          key={`vx-${idx}`}
+                          x1={x}
+                          y1={effectiveOffY}
+                          x2={x}
+                          y2={effectiveOffY + effectiveGridRows * effectiveSizePx}
+                        />
+                      ))}
+                      {gridHorizontalYCoords.map((y, idx) => (
+                        <line
+                          key={`hy-${idx}`}
+                          x1={effectiveOffX}
+                          y1={y}
+                          x2={effectiveOffX + effectiveGridCols * effectiveSizePx}
+                          y2={y}
+                        />
+                      ))}
+                    </g>
                   )}
 
                   {/* Reachable Movement Cells Highlight */}
@@ -1617,20 +1971,17 @@ export function MapWorkspacePanel({
                       height={Math.max(2, effectiveSizePx - 4)}
                       rx={6}
                       fill="rgba(52, 211, 153, 0.22)"
-                      stroke="rgba(52, 211, 153, 0.72)"
-                      strokeWidth={1.5}
+                      stroke="rgba(52, 211, 153, 0.78)"
+                      strokeWidth={gridStrokeWidth}
                     />
                   ))}
 
-                  {/* Cell Overrides (Blocked Castle Walls & Environmental Zones) */}
+                  {/* Cell Overrides: Red Blocked Cells ONLY shown in Edit Mode! */}
                   {mapCellOverrides.map((ov) => {
                     const x = effectiveOffX + ov.cellX * effectiveSizePx;
                     const y = effectiveOffY + ov.cellY * effectiveSizePx;
                     if (ov.isBlocked) {
-                      if (!isGm && effectiveViewerUserId) {
-                        // Subtle stone edge only if visible, never exposing unvisited secret layouts
-                        return null;
-                      }
+                      if (!isEditMode) return null;
                       return (
                         <rect
                           key={ov.id}
@@ -1639,8 +1990,8 @@ export function MapWorkspacePanel({
                           width={effectiveSizePx}
                           height={effectiveSizePx}
                           fill="rgba(239, 68, 68, 0.34)"
-                          stroke="rgba(248, 113, 113, 0.8)"
-                          strokeWidth={1.5}
+                          stroke="rgba(248, 113, 113, 0.85)"
+                          strokeWidth={gridStrokeWidth}
                         />
                       );
                     }
@@ -1652,49 +2003,61 @@ export function MapWorkspacePanel({
                           y={y}
                           width={effectiveSizePx}
                           height={effectiveSizePx}
-                          fill="rgba(56, 189, 248, 0.26)"
-                          stroke="rgba(125, 211, 252, 0.75)"
+                          fill={isEditMode ? 'rgba(56, 189, 248, 0.28)' : 'rgba(56, 189, 248, 0.14)'}
+                          stroke="rgba(125, 211, 252, 0.65)"
                           strokeDasharray="4 3"
-                          strokeWidth={1.5}
+                          strokeWidth={gridStrokeWidth}
                         />
                       );
                     }
                     return null;
                   })}
 
-                  {/* Active Brush Stroke Preview */}
-                  {paintedCellsDraft.map((c, idx) => (
-                    <rect
-                      key={`draft-${idx}`}
-                      x={effectiveOffX + c.cellX * effectiveSizePx}
-                      y={effectiveOffY + c.cellY * effectiveSizePx}
-                      width={effectiveSizePx}
-                      height={effectiveSizePx}
-                      fill="rgba(245, 158, 11, 0.4)"
-                    />
-                  ))}
+                  {/* Active Brush Stroke Preview (Edit Mode) */}
+                  {isEditMode &&
+                    paintedCellsDraft.map((c, idx) => (
+                      <rect
+                        key={`draft-${idx}`}
+                        x={effectiveOffX + c.cellX * effectiveSizePx}
+                        y={effectiveOffY + c.cellY * effectiveSizePx}
+                        width={effectiveSizePx}
+                        height={effectiveSizePx}
+                        fill="rgba(245, 158, 11, 0.4)"
+                      />
+                    ))}
 
                   {/* Thin Walls & Doors */}
                   {mapWalls.map((w) => {
-                    const x1 = effectiveOffX + w.x1 * effectiveSizePx;
-                    const y1 = effectiveOffY + w.y1 * effectiveSizePx;
-                    const x2 = effectiveOffX + w.x2 * effectiveSizePx;
-                    const y2 = effectiveOffY + w.y2 * effectiveSizePx;
+                    // In Play Mode, keep non-door walls subtle unless in Edit Mode
+                    if (!w.isDoor && !isEditMode) {
+                      return (
+                        <line
+                          key={w.id}
+                          x1={effectiveOffX + w.x1 * effectiveSizePx}
+                          y1={effectiveOffY + w.y1 * effectiveSizePx}
+                          x2={effectiveOffX + w.x2 * effectiveSizePx}
+                          y2={effectiveOffY + w.y2 * effectiveSizePx}
+                          stroke="rgba(203, 213, 225, 0.45)"
+                          strokeWidth={Math.max(3, 3.5 / Math.min(1, zoom))}
+                          strokeLinecap="round"
+                        />
+                      );
+                    }
                     return (
                       <line
                         key={w.id}
-                        x1={x1}
-                        y1={y1}
-                        x2={x2}
-                        y2={y2}
+                        x1={effectiveOffX + w.x1 * effectiveSizePx}
+                        y1={effectiveOffY + w.y1 * effectiveSizePx}
+                        x2={effectiveOffX + w.x2 * effectiveSizePx}
+                        y2={effectiveOffY + w.y2 * effectiveSizePx}
                         stroke={
                           w.isDoor
                             ? w.isOpen
                               ? '#34d399'
                               : '#f59e0b'
-                            : '#cbd5e1'
+                            : '#f87171'
                         }
-                        strokeWidth={w.isDoor ? 6 : 5}
+                        strokeWidth={Math.max(4, 5 / Math.min(1, zoom))}
                         strokeDasharray={w.isDoor && w.isOpen ? '8 6' : undefined}
                         strokeLinecap="round"
                       />
@@ -1702,7 +2065,7 @@ export function MapWorkspacePanel({
                   })}
                 </svg>
 
-                {/* Interactive Door Buttons (1-Click Open/Close for GM) */}
+                {/* Interactive Door Buttons (1-Click Open/Close in Play & Edit Mode for GM) */}
                 {isGm &&
                   mapWalls
                     .filter((w) => w.isDoor)
@@ -1722,24 +2085,29 @@ export function MapWorkspacePanel({
                             }).then(() => onRefresh());
                           }}
                           aria-label={door.isOpen ? 'Fechar porta' : 'Abrir porta'}
-                          title={door.isOpen ? 'Porta aberta (clique para fechar)' : 'Porta fechada (clique para abrir)'}
+                          title={
+                            door.isOpen
+                              ? 'Porta aberta (clique para fechar)'
+                              : 'Porta fechada (clique para abrir)'
+                          }
                           className="rounded-full border flex items-center justify-center cursor-pointer shadow-lg"
                           style={{
                             position: 'absolute',
-                            left: `${midX - 16}px`,
-                            top: `${midY - 16}px`,
-                            width: '32px',
-                            height: '32px',
+                            left: `${midX - 15}px`,
+                            top: `${midY - 15}px`,
+                            width: '30px',
+                            height: '30px',
+                            transform: `scale(${pinInvScale})`,
                             zIndex: 30,
-                            background: door.isOpen ? '#065f46' : '#78350f',
-                            borderColor: door.isOpen ? '#34d399' : '#fbbf24',
-                            color: '#fff',
+                            background: door.isOpen ? '#065f46' : 'var(--bg-surface)',
+                            borderColor: door.isOpen ? '#34d399' : 'var(--accent-amber)',
+                            color: door.isOpen ? '#ecfdf5' : 'var(--accent-amber)',
                           }}
                         >
                           {door.isOpen ? (
-                            <DoorOpen size={15} aria-hidden="true" />
+                            <DoorOpen size={14} aria-hidden="true" />
                           ) : (
-                            <DoorClosed size={15} aria-hidden="true" />
+                            <DoorClosed size={14} aria-hidden="true" />
                           )}
                         </button>
                       );
@@ -1773,7 +2141,7 @@ export function MapWorkspacePanel({
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         setSelectedTokenId(tok.id);
-                        if (gmTool === 'select' && canMove && e.button === 0) {
+                        if ((!isEditMode || gmTool === 'select') && canMove && e.button === 0) {
                           setDraggingToken({
                             tokenId: tok.id,
                             previewX: tok.xCell,
@@ -1815,27 +2183,31 @@ export function MapWorkspacePanel({
                         </span>
                       )}
 
-                      {/* Status Badges (Turn Lock / Lit Torch / Mounted) */}
-                      <div
-                        className="flex items-center gap-0.5 px-1 rounded-full"
-                        style={{
-                          position: 'absolute',
-                          top: '-8px',
-                          right: '-4px',
-                          background: '#0f172a',
-                          border: '1px solid #334155',
-                          fontSize: '10px',
-                        }}
-                      >
-                        {tok.isMovementLocked && <span title="Movimento Bloqueado">🔒</span>}
-                        {tok.carryingLitTorch && <span title="Tocha Acesa">🔥</span>}
-                        {(tok.mountedOnTokenId || tok.riderTokenIds.length > 0) && (
-                          <span title="Montaria Acoplada">🐎</span>
-                        )}
-                        {tok.isHidden && <span title="Oculto dos Jogadores">👁️‍🗨️</span>}
-                      </div>
+                      {(tok.isMovementLocked ||
+                        tok.carryingLitTorch ||
+                        tok.mountedOnTokenId ||
+                        tok.riderTokenIds.length > 0 ||
+                        tok.isHidden) && (
+                        <div
+                          className="flex items-center gap-0.5 px-1 rounded-full"
+                          style={{
+                            position: 'absolute',
+                            top: '-8px',
+                            right: '-4px',
+                            background: '#0f172a',
+                            border: '1px solid #334155',
+                            fontSize: '10px',
+                          }}
+                        >
+                          {tok.isMovementLocked && <span title="Movimento Bloqueado">🔒</span>}
+                          {tok.carryingLitTorch && <span title="Tocha Acesa">🔥</span>}
+                          {(tok.mountedOnTokenId || tok.riderTokenIds.length > 0) && (
+                            <span title="Montaria Acoplada">🐎</span>
+                          )}
+                          {tok.isHidden && <span title="Oculto dos Jogadores">👁️‍🗨️</span>}
+                        </div>
+                      )}
 
-                      {/* HP Mini-Bar */}
                       {hpPct !== null && (
                         <div
                           style={{
@@ -1862,7 +2234,6 @@ export function MapWorkspacePanel({
                   );
                 })}
 
-                {/* GPU WebGL2 Dynamic Lighting, 3-State Vision Shroud & Weather Particles */}
                 <WebGlLightingOverlay
                   widthPx={currentMap.widthPx}
                   heightPx={currentMap.heightPx}
@@ -1881,7 +2252,7 @@ export function MapWorkspacePanel({
               </>
             )}
 
-            {/* MACRO MAP INDIVIDUAL FOG MASK */}
+            {/* MACRO MAP INDIVIDUAL FOG MASK (Unique Instance Mask ID!) */}
             {currentMap.mapType === 'macro' && (
               <svg
                 width={currentMap.widthPx}
@@ -1891,7 +2262,7 @@ export function MapWorkspacePanel({
                 {effectiveViewerUserId ? (
                   <>
                     <defs>
-                      <mask id="macroFogMask">
+                      <mask id={`${uidPrefix}-macro-fog`}>
                         <rect width="100%" height="100%" fill="white" />
                         {activeMacroShapes.map((s) =>
                           s.kind === 'circle' ? (
@@ -1920,11 +2291,11 @@ export function MapWorkspacePanel({
                       height="100%"
                       fill="#0b0d13"
                       fillOpacity={isGm ? 0.8 : 0.97}
-                      mask="url(#macroFogMask)"
+                      mask={`url(#${uidPrefix}-macro-fog)`}
                     />
                   </>
                 ) : (
-                  /* GM Omniscient Macro View: outline already-revealed player zones */
+                  isEditMode &&
                   activeMacroShapes.map((s) =>
                     s.kind === 'circle' ? (
                       <circle
@@ -1943,74 +2314,115 @@ export function MapWorkspacePanel({
               </svg>
             )}
 
-            {/* MAP PINS LAYER (Macro & Tactical) */}
-            {visiblePinsOnMap.map((pin) => {
-              const pxX = (pin.xPct / 100) * currentMap.widthPx;
-              const pxY = (pin.yPct / 100) * currentMap.heightPx;
-              return (
-                <div
-                  key={pin.id}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="flex flex-col items-center"
-                  style={{
-                    position: 'absolute',
-                    left: `${pxX}px`,
-                    top: `${pxY}px`,
-                    transform: 'translate(-50%, -100%)',
-                    zIndex: 32,
-                  }}
-                >
-                  <div
-                    className="px-2.5 py-1 rounded-xl border shadow-lg flex items-center gap-1.5 font-bold whitespace-nowrap"
-                    style={{
-                      background: '#0f172a',
-                      borderColor: pin.color || '#f59e0b',
-                      color: '#f8fafc',
-                    }}
-                  >
-                    <span>
-                      {pin.pinType === 'portal'
-                        ? '🌀'
-                        : pin.pinType === 'loot_container'
-                          ? '🧰'
-                          : '📍'}
-                    </span>
-                    <span>{pin.title}</span>
-
-                    {pin.linkedMapId && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMapId(pin.linkedMapId)}
-                        className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-extrabold cursor-pointer"
-                      >
-                        Abrir Mapa
-                      </button>
-                    )}
-
-                    {isGm && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void apiFetch(`/api/pins/${pin.id}`, { method: 'DELETE' }).then(() =>
-                            onRefresh()
-                          )
-                        }
-                        aria-label={`Remover pino ${pin.title}`}
-                        className="text-red-400 cursor-pointer"
-                      >
-                        <Trash2 size={12} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+            {/* CLEAN THEMED PINS (Icon Only -> Text on Hover / Focus / Click!) */}
+            {visiblePinsOnMap.map(renderPinMarker)}
           </div>
 
           {/* ================================================================
-              FLOATING DRAGGABLE GRID CALIBRATOR (`gmTool === 'calibrate'`)
+              ALWAYS-VISIBLE FLOATING ZOOM & CAMERA BAR (Bottom-Right Corner)
              ================================================================ */}
-          {isGm && gmTool === 'calibrate' && currentMap.mapType === 'tactical' && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="rounded-xl border px-2.5 py-1.5 shadow-xl flex items-center gap-1.5"
+            style={{
+              position: 'absolute',
+              right: '12px',
+              bottom: '12px',
+              zIndex: 42,
+              background: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
+              borderColor: 'var(--border-strong)',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setZoomAnchoredCenter(zoom - 0.15)}
+              aria-label="Diminuir zoom do mapa"
+              title="Diminuir zoom"
+              className="rpg-tool-btn !p-1.5"
+            >
+              <ZoomOut size={14} aria-hidden="true" />
+            </button>
+
+            <div className="w-24 sm:w-28 flex items-center">
+              <RangeSliderWithCssVars
+                aria-label="Barra de nível de zoom do mapa"
+                min={20}
+                max={250}
+                step={5}
+                value={Math.round(zoom * 100)}
+                aria-valuetext={`${Math.round(zoom * 100)} por cento`}
+                onChange={(e) => setZoomAnchoredCenter(Number(e.target.value) / 100)}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setZoomAnchoredCenter(zoom + 0.15)}
+              aria-label="Aumentar zoom do mapa"
+              title="Aumentar zoom"
+              className="rpg-tool-btn !p-1.5"
+            >
+              <ZoomIn size={14} aria-hidden="true" />
+            </button>
+
+            <span className="font-mono-tabular font-bold min-w-11 text-center">
+              {Math.round(zoom * 100)}%
+            </span>
+
+            <button
+              type="button"
+              onClick={fitMapToViewport}
+              aria-label="Ajustar mapa à janela"
+              title="Ajustar à janela"
+              className="rpg-tool-btn !px-2 !py-1 border"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <Maximize2 size={13} aria-hidden="true" />
+              <span className="hidden sm:inline">Ajustar</span>
+            </button>
+
+            {/* Compact Single-Pointer Pan D-Pad */}
+            <div className="hidden md:flex items-center gap-0.5 pl-1 border-l" style={{ borderColor: 'var(--border-subtle)' }}>
+              <button
+                type="button"
+                onClick={() => setPan((p) => ({ ...p, x: p.x + 90 }))}
+                aria-label="Mover visão para esquerda"
+                className="rpg-tool-btn !p-1"
+              >
+                <ArrowLeft size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPan((p) => ({ ...p, y: p.y + 90 }))}
+                aria-label="Mover visão para cima"
+                className="rpg-tool-btn !p-1"
+              >
+                <ArrowUp size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPan((p) => ({ ...p, y: p.y - 90 }))}
+                aria-label="Mover visão para baixo"
+                className="rpg-tool-btn !p-1"
+              >
+                <ArrowDown size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPan((p) => ({ ...p, x: p.x - 90 }))}
+                aria-label="Mover visão para direita"
+                className="rpg-tool-btn !p-1"
+              >
+                <ArrowRight size={13} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* ================================================================
+              FLOATING DRAGGABLE GRID CALIBRATOR (`isCalibrating`)
+             ================================================================ */}
+          {isCalibrating && currentMap.mapType === 'tactical' && (
             <div
               ref={calPanelRef}
               onPointerDown={(e) => e.stopPropagation()}
@@ -2025,7 +2437,10 @@ export function MapWorkspacePanel({
                 backdropFilter: 'blur(10px)',
               }}
             >
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="flex items-center justify-between gap-2 pb-1.5 border-b"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
                 <strong className="font-display text-xs">Calibrador de Grid</strong>
                 <button
                   ref={calHandleRef}
@@ -2078,12 +2493,12 @@ export function MapWorkspacePanel({
               </div>
 
               <div className="flex flex-col gap-0.5">
-                <label htmlFor={`${calSliderIdPrefix}-size`} className="flex justify-between">
+                <label htmlFor={`${uidPrefix}-size`} className="flex justify-between">
                   <span>Tamanho da Célula:</span>
                   <strong className="font-mono-tabular">{calSizePx}px</strong>
                 </label>
                 <RangeSliderWithCssVars
-                  id={`${calSliderIdPrefix}-size`}
+                  id={`${uidPrefix}-size`}
                   min={20}
                   max={180}
                   step={1}
@@ -2094,12 +2509,12 @@ export function MapWorkspacePanel({
               </div>
 
               <div className="flex flex-col gap-0.5">
-                <label htmlFor={`${calSliderIdPrefix}-offx`} className="flex justify-between">
+                <label htmlFor={`${uidPrefix}-offx`} className="flex justify-between">
                   <span>Offset Horizontal (X):</span>
                   <strong className="font-mono-tabular">{calOffX}px</strong>
                 </label>
                 <RangeSliderWithCssVars
-                  id={`${calSliderIdPrefix}-offx`}
+                  id={`${uidPrefix}-offx`}
                   min={-120}
                   max={120}
                   step={1}
@@ -2110,12 +2525,12 @@ export function MapWorkspacePanel({
               </div>
 
               <div className="flex flex-col gap-0.5">
-                <label htmlFor={`${calSliderIdPrefix}-offy`} className="flex justify-between">
+                <label htmlFor={`${uidPrefix}-offy`} className="flex justify-between">
                   <span>Offset Vertical (Y):</span>
                   <strong className="font-mono-tabular">{calOffY}px</strong>
                 </label>
                 <RangeSliderWithCssVars
-                  id={`${calSliderIdPrefix}-offy`}
+                  id={`${uidPrefix}-offy`}
                   min={-120}
                   max={120}
                   step={1}
@@ -2126,13 +2541,13 @@ export function MapWorkspacePanel({
               </div>
 
               <div className="flex flex-col gap-0.5">
-                <label htmlFor={`${calSliderIdPrefix}-op`} className="flex justify-between">
+                <label htmlFor={`${uidPrefix}-op`} className="flex justify-between">
                   <span>Opacidade da Grade:</span>
                   <strong className="font-mono-tabular">{Math.round(calOpacity * 100)}%</strong>
                 </label>
                 <RangeSliderWithCssVars
-                  id={`${calSliderIdPrefix}-op`}
-                  min={0}
+                  id={`${uidPrefix}-op`}
+                  min={5}
                   max={100}
                   step={5}
                   value={Math.round(calOpacity * 100)}
@@ -2170,7 +2585,7 @@ export function MapWorkspacePanel({
          ==================================================================== */}
       {selectedToken && currentMap?.mapType === 'tactical' && (
         <div
-          className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2.5"
+          className="rounded-xl border p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
           style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
         >
           <div className="flex flex-wrap items-center gap-2.5">
@@ -2193,7 +2608,6 @@ export function MapWorkspacePanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Mount / Dismount Coupling */}
             {(isGm ||
               selectedToken.controllerUserId === currentUserId ||
               selectedToken.ownerUserId === currentUserId) && (
@@ -2212,7 +2626,9 @@ export function MapWorkspacePanel({
                 >
                   <option value="">Desmontado (Independente)</option>
                   {rawMapTokens
-                    .filter((t) => t.id !== selectedToken.id && t.mountedOnTokenId !== selectedToken.id)
+                    .filter(
+                      (t) => t.id !== selectedToken.id && t.mountedOnTokenId !== selectedToken.id
+                    )
                     .map((t) => (
                       <option key={t.id} value={t.id}>
                         Acoplado em {t.creatureName}
@@ -2250,7 +2666,10 @@ export function MapWorkspacePanel({
 
             <button
               type="button"
-              onClick={() => onOpenCreatureSheet(selectedToken.creatureId)}
+              onClick={() => {
+                if (isFullscreen) void toggleFullscreen();
+                onOpenCreatureSheet(selectedToken.creatureId);
+              }}
               className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
               style={{ borderColor: 'var(--accent-amber)', color: 'var(--accent-amber)' }}
             >
@@ -2279,20 +2698,21 @@ export function MapWorkspacePanel({
       )}
 
       {/* ====================================================================
-          5. MODALS: CREATE MAP & CREATE PIN
+          5. MODALS INSIDE `panelSectionRef` (Works Seamlessly in Fullscreen Too!)
          ==================================================================== */}
       <LightDismissDialog
         open={newMapOpen}
         onClose={() => setNewMapOpen(false)}
-        title="Criar Mapa Macro ou Tático"
-        subtitle="Suba a planta de um castelo/região ou gere um grid pronto para combate."
+        size="md"
+        title="Importar / Criar Mapa"
+        subtitle="Suba a planta do ambiente, gire a orientação se desejar e gere o grid."
       >
         <form onSubmit={(e) => void handleCreateMap(e)} className="flex flex-col gap-3 text-xs">
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Nome do Mapa</span>
             <input
               required
-              placeholder="Ex: Castelo Corvo Negro — Piso Térreo"
+              placeholder="Ex: Castelo Corvo Branco — Piso Térreo"
               value={nmName}
               onChange={(e) => setNmName(e.target.value)}
               className="px-3 py-2 rounded-xl border"
@@ -2332,28 +2752,92 @@ export function MapWorkspacePanel({
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="font-semibold">Imagem da Planta / Mapa (Opcional — WebP 4K automático)</span>
+            <span className="font-semibold">Imagem da Planta / Mapa (Opcional — WebP 4K)</span>
             <input
               type="file"
               accept="image/*"
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                setNmUploading(true);
-                void uploadMediaFile(file, workspace.campaign.id, 'map')
-                  .then((url) => setNmImageUrl(url))
-                  .finally(() => setNmUploading(false));
+                const file = e.target.files?.[0] ?? null;
+                setNmSelectedFile(file);
+                setNmRotateDeg(0);
+                if (nmPreviewLocalUrl) URL.revokeObjectURL(nmPreviewLocalUrl);
+                setNmPreviewLocalUrl(file ? URL.createObjectURL(file) : null);
               }}
               className="px-3 py-2 rounded-xl border"
               style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
             />
-            {nmUploading && <span style={{ color: 'var(--accent-amber)' }}>Otimizando imagem em multi-core...</span>}
-            {nmImageUrl && <span style={{ color: 'var(--status-ok)' }}>✓ Imagem pronta para o mapa!</span>}
           </label>
+
+          {/* Live Image Rotation Preview & Controls Before Importing! */}
+          {nmPreviewLocalUrl && (
+            <div
+              className="rounded-xl border p-3 flex flex-col gap-2.5"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  Orientação da Imagem: <strong>{nmRotateDeg}°</strong>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNmRotateDeg((r) => (((r + 270) % 360) as 0 | 90 | 180 | 270))
+                    }
+                    className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>-90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNmRotateDeg((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))
+                    }
+                    className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                  >
+                    <RotateCw size={13} aria-hidden="true" />
+                    <span>+90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNmRotateDeg((r) => (((r + 180) % 360) as 0 | 90 | 180 | 270))
+                    }
+                    className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    180°
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="rounded-lg overflow-hidden flex items-center justify-center p-2"
+                style={{ background: '#090b10', height: '180px' }}
+              >
+                <img
+                  src={nmPreviewLocalUrl}
+                  alt="Prévia da rotação do mapa"
+                  style={{
+                    maxWidth: '150px',
+                    maxHeight: '150px',
+                    objectFit: 'contain',
+                    transform: `rotate(${nmRotateDeg}deg)`,
+                    transition: 'transform 0.2s ease',
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {nmType === 'tactical' && (
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Tamanho Inicial da Célula (px) — ajustável depois no Calibrador</span>
+              <span className="font-semibold">
+                Tamanho Inicial da Célula (px) — ajustável depois no Calibrador
+              </span>
               <input
                 type="number"
                 min={20}
@@ -2377,11 +2861,11 @@ export function MapWorkspacePanel({
             </button>
             <button
               type="submit"
-              disabled={nmUploading}
+              disabled={nmSubmitting}
               className="px-4 py-2 rounded-xl font-bold cursor-pointer"
               style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
             >
-              Criar e Abrir Mapa
+              {nmSubmitting ? 'Importando e Girando...' : 'Criar e Abrir Mapa'}
             </button>
           </div>
         </form>
@@ -2391,7 +2875,7 @@ export function MapWorkspacePanel({
         open={Boolean(newPinCoords)}
         onClose={() => setNewPinCoords(null)}
         title="Novo Marcador / Portal no Mapa"
-        subtitle="Crie locais, notas, baús ou portais diretos para mapas táticos."
+        subtitle="No mapa aparece apenas o ícone tático; o título surge ao passar o mouse."
       >
         <form
           onSubmit={(e) => {
@@ -2419,7 +2903,7 @@ export function MapWorkspacePanel({
             <span className="font-semibold">Título</span>
             <input
               required
-              placeholder="Ex: Entrada da Cripta Congelada"
+              placeholder="Ex: Fonte Central"
               value={pinTitle}
               onChange={(e) => setPinTitle(e.target.value)}
               className="px-3 py-2 rounded-xl border"
@@ -2429,17 +2913,17 @@ export function MapWorkspacePanel({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Tipo</span>
+              <span className="font-semibold">Ícone do Marcador</span>
               <select
                 value={pinType}
                 onChange={(e) => setPinType(e.target.value as MapPinType)}
                 className="px-3 py-2 rounded-xl border"
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               >
-                <option value="location">📍 Local / Cidade</option>
-                <option value="portal">🌀 Portal p/ Outro Mapa</option>
-                <option value="loot_container">🧰 Baú de Saque</option>
-                <option value="note">📜 Nota de Exploração</option>
+                <option value="location">Rosa dos Ventos (Local / Ponto)</option>
+                <option value="portal">Portal p/ Outro Mapa</option>
+                <option value="loot_container">Baú / Contêiner</option>
+                <option value="note">Pergaminho / Nota</option>
               </select>
             </label>
 
@@ -2477,7 +2961,7 @@ export function MapWorkspacePanel({
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="font-semibold">Descrição</span>
+            <span className="font-semibold">Descrição (Opcional — exibida ao passar o mouse)</span>
             <textarea
               rows={2}
               value={pinDesc}

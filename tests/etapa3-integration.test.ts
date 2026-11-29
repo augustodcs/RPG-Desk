@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { UserProfile } from '../src/shared/etapa1-types.js';
 import type { Stage3SupplementPayload } from '../src/shared/etapa3-types.js';
@@ -559,5 +560,82 @@ describe('Stage 3 End-to-End Invariants (Macro Fog, Grid Calibration, Blocked/En
       token: gmToken,
       json: {},
     });
+
+    // 7. Image Rotation on Upload (`rotate=90`) + In-Place Map Rotation (`POST /api/maps/:id/rotate`)
+    const samplePng = await sharp({
+      create: {
+        width: 600,
+        height: 400,
+        channels: 3,
+        background: { r: 60, g: 50, b: 40 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const uploadForm = new FormData();
+    uploadForm.append(
+      'file',
+      new Blob([new Uint8Array(samplePng)], { type: 'image/png' }),
+      'planta-castelo.png'
+    );
+
+    const uploadRes = await fetch(
+      `${base}/api/media/upload?campaignId=${campaignId}&preset=map&rotate=90`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${gmToken}` },
+        body: uploadForm,
+      }
+    );
+    expect(uploadRes.status).toBe(200);
+    const uploadedMeta = (await uploadRes.json()) as {
+      url: string;
+      width: number;
+      height: number;
+    };
+    // 600x400 rotated 90 degrees becomes 400x600!
+    expect(uploadedMeta.width).toBe(400);
+    expect(uploadedMeta.height).toBe(600);
+
+    const rotMapRes = await callApi<{
+      id: string;
+      widthPx: number;
+      heightPx: number;
+      gridCols: number;
+      gridRows: number;
+    }>(`/api/adventures/${adventureId}/maps`, {
+      method: 'POST',
+      token: gmToken,
+      json: {
+        name: 'Torre Rotacionada',
+        mapType: 'tactical',
+        imageUrl: uploadedMeta.url,
+        gridSizePx: 50,
+      },
+    });
+    expect(rotMapRes.status).toBe(200);
+    expect(rotMapRes.data.widthPx).toBe(400);
+    expect(rotMapRes.data.heightPx).toBe(600);
+    expect(rotMapRes.data.gridCols).toBe(8);
+    expect(rotMapRes.data.gridRows).toBe(12);
+
+    // Rotate existing map another +90 degrees -> swaps back to 600x400 (12x8 grid)!
+    const rotateAgain = await callApi<{
+      ok: boolean;
+      widthPx: number;
+      heightPx: number;
+      gridCols: number;
+      gridRows: number;
+    }>(`/api/maps/${rotMapRes.data.id}/rotate`, {
+      method: 'POST',
+      token: gmToken,
+      json: { degrees: 90 },
+    });
+    expect(rotateAgain.status).toBe(200);
+    expect(rotateAgain.data.widthPx).toBe(600);
+    expect(rotateAgain.data.heightPx).toBe(400);
+    expect(rotateAgain.data.gridCols).toBe(12);
+    expect(rotateAgain.data.gridRows).toBe(8);
   });
 });

@@ -61,7 +61,8 @@ export async function apiFetch<T>(
 export async function uploadMediaFile(
   file: File,
   campaignId = 'global',
-  preset: 'avatar' | 'item' | 'cover' | 'map' = 'item'
+  preset: 'avatar' | 'item' | 'cover' | 'map' = 'item',
+  rotateDeg: 0 | 90 | 180 | 270 = 0
 ): Promise<string> {
   const form = new FormData();
   form.append('file', file);
@@ -71,7 +72,7 @@ export async function uploadMediaFile(
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
   const res = await fetch(
-    `/api/media/upload?campaignId=${encodeURIComponent(campaignId)}&preset=${preset}`,
+    `/api/media/upload?campaignId=${encodeURIComponent(campaignId)}&preset=${preset}&rotate=${rotateDeg}`,
     {
       method: 'POST',
       credentials: 'include',

@@ -275,86 +275,88 @@ body {
   initial-value: 0px;
 }
 
-.rpg-tablist {
-  display: flex;
-  overflow-x: auto;
-  scrollbar-width: none;
-  scroll-snap-type: inline proximity;
-  border-bottom: 1px solid var(--border-subtle);
-  gap: 0.25rem;
-}
-
-@supports (animation-timeline: scroll()) {
+@layer components {
   .rpg-tablist {
-    --fade-size: 2.25rem;
-    scroll-padding-inline: var(--fade-size);
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
-      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
-    animation: reveal-tab-fade-start linear both, hide-tab-fade-end linear both;
-    animation-timeline: scroll(self inline);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: inline proximity;
+    border-bottom: 1px solid var(--border-subtle);
+    gap: 0.25rem;
   }
 
-  @keyframes reveal-tab-fade-start {
-    to {
-      --fade-start: var(--fade-size);
+  @supports (animation-timeline: scroll()) {
+    .rpg-tablist {
+      --fade-size: 2.25rem;
+      scroll-padding-inline: var(--fade-size);
+      mask:
+        linear-gradient(black, black) no-clip subtract,
+        linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+        linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+      animation: reveal-tab-fade-start linear both, hide-tab-fade-end linear both;
+      animation-timeline: scroll(self inline);
+      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
     }
   }
 
-  @keyframes hide-tab-fade-end {
-    from {
-      --fade-end: var(--fade-size);
+  @supports not (animation-timeline: scroll()) {
+    .rpg-tablist {
+      background:
+        linear-gradient(to right, var(--bg-surface) 30%, transparent) left / 2rem 100% no-repeat local,
+        linear-gradient(to left, var(--bg-surface) 30%, transparent) right / 2rem 100% no-repeat local,
+        radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.18), transparent) left / 0.65rem 100% no-repeat scroll,
+        radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.18), transparent) right / 0.65rem 100% no-repeat scroll,
+        var(--bg-surface);
     }
   }
-}
 
-@supports not (animation-timeline: scroll()) {
-  .rpg-tablist {
-    background:
-      linear-gradient(to right, var(--bg-surface) 30%, transparent) left / 2rem 100% no-repeat local,
-      linear-gradient(to left, var(--bg-surface) 30%, transparent) right / 2rem 100% no-repeat local,
-      radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.18), transparent) left / 0.65rem 100% no-repeat scroll,
-      radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.18), transparent) right / 0.65rem 100% no-repeat scroll,
-      var(--bg-surface);
+  .rpg-tablist::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rpg-tab {
+    position: relative;
+    flex: none;
+    scroll-snap-align: start;
+    padding: 0.65rem 1rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--fg-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    white-space: nowrap;
+  }
+
+  .rpg-tab:hover {
+    color: var(--fg-primary);
+  }
+
+  .rpg-tab[aria-selected="true"] {
+    color: var(--accent-amber);
+  }
+
+  .rpg-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    border-block-end: 3px solid var(--accent-amber);
   }
 }
 
-.rpg-tablist::-webkit-scrollbar {
-  display: none;
+@keyframes reveal-tab-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
 }
 
-.rpg-tab {
-  position: relative;
-  flex: none;
-  scroll-snap-align: start;
-  padding: 0.65rem 1rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--fg-secondary);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  white-space: nowrap;
-}
-
-.rpg-tab:hover {
-  color: var(--fg-primary);
-}
-
-.rpg-tab[aria-selected="true"] {
-  color: var(--accent-amber);
-}
-
-.rpg-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  border-block-end: 3px solid var(--accent-amber);
+@keyframes hide-tab-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
 }
 
 /* ==========================================================================
@@ -542,23 +544,97 @@ dialog.rpg-nav-drawer::backdrop {
   border: 0;
 }
 
-.rpg-toolbar {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 0.35rem;
-  overflow-x: auto;
-  scrollbar-width: none;
-  scroll-snap-type: x proximity;
-  padding: 0.35rem 0.5rem;
-  border-radius: 0.875rem;
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
-  backdrop-filter: blur(8px);
-}
+@layer components {
+  .rpg-toolbar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.35rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    padding: 0.35rem 0.5rem;
+    border-radius: 0.875rem;
+    border: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+    backdrop-filter: blur(8px);
+  }
 
-.rpg-toolbar::-webkit-scrollbar {
-  display: none;
+  .rpg-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Tactical Grimório Map Crest Pin + Hovercard */
+  .rpg-map-pin-wrap {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .rpg-map-pin-btn {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    min-block-size: 34px;
+    min-inline-size: 34px;
+    padding: 0;
+    border-radius: 999px 999px 999px 4px;
+    transform: rotate(-45deg);
+    background: var(--bg-surface);
+    color: var(--accent-amber);
+    border: 2px solid var(--accent-amber);
+    box-shadow:
+      0 6px 16px rgba(0, 0, 0, 0.52),
+      inset 0 0 0 1px color-mix(in srgb, var(--accent-amber) 24%, transparent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .rpg-map-pin-btn > svg {
+    transform: rotate(45deg);
+  }
+
+  @media (hover: hover) {
+    .rpg-map-pin-btn:hover {
+      background: var(--accent-amber);
+      color: var(--accent-amber-fg);
+    }
+  }
+
+  .rpg-map-pin-btn:focus-visible {
+    outline: 2px solid var(--accent-amber);
+    outline-offset: 3px;
+  }
+
+  .rpg-map-pin-card {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 50%;
+    transform: translateX(-50%);
+    min-width: 150px;
+    max-width: 260px;
+    padding: 0.45rem 0.7rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-strong);
+    background: color-mix(in srgb, var(--bg-surface) 97%, transparent);
+    color: var(--fg-primary);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+    backdrop-filter: blur(8px);
+    z-index: 40;
+  }
+
+  /* Invisible hover bridge so moving pointer from pin to card never drops hover (WCAG 1.4.13) */
+  .rpg-map-pin-card::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    height: 12px;
+  }
 }
 
 .rpg-toolbar [role="group"] {

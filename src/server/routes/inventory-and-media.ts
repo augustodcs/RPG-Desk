@@ -74,9 +74,13 @@ export function registerInventoryAndMediaRoutes(
     const query = req.query as {
       campaignId?: string;
       preset?: 'avatar' | 'item' | 'cover' | 'map';
+      rotate?: string;
     };
     const campaignId = String(query.campaignId ?? 'global').replace(/[^a-zA-Z0-9_-]/g, '');
     const preset = query.preset ?? 'item';
+    const rawRotate = Number(query.rotate ?? 0);
+    const extraRotate =
+      rawRotate === 90 || rawRotate === 180 || rawRotate === 270 ? rawRotate : 0;
 
     if (campaignId !== 'global') {
       const camp = db.sqlite
@@ -100,9 +104,15 @@ export function registerInventoryAndMediaRoutes(
     const quality = preset === 'map' ? 86 : 82;
 
     let optimizedBuffer: Buffer;
+    let outWidth = 0;
+    let outHeight = 0;
     try {
-      optimizedBuffer = await sharp(rawBuffer)
-        .rotate()
+      const baseBuffer =
+        extraRotate !== 0 ? await sharp(rawBuffer).rotate().toBuffer() : rawBuffer;
+      const pipeline =
+        extraRotate !== 0 ? sharp(baseBuffer).rotate(extraRotate) : sharp(baseBuffer).rotate();
+
+      const result = await pipeline
         .resize({
           width: maxDim,
           height: maxDim,
@@ -110,7 +120,10 @@ export function registerInventoryAndMediaRoutes(
           withoutEnlargement: true,
         })
         .webp({ quality, effort: 4 })
-        .toBuffer();
+        .toBuffer({ resolveWithObject: true });
+      optimizedBuffer = result.data;
+      outWidth = result.info.width;
+      outHeight = result.info.height;
     } catch {
       return reply
         .code(400)
@@ -127,6 +140,8 @@ export function registerInventoryAndMediaRoutes(
     return {
       url: `/api/media/${campaignId}/${fileName}`,
       sizeBytes: optimizedBuffer.length,
+      width: outWidth,
+      height: outHeight,
     };
   });
 

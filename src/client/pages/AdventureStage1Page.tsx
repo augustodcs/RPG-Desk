@@ -60,6 +60,20 @@ export function AdventureStage1Page() {
   const [centerMode, setCenterMode] = useState<CenterMode>('map');
   const [mobileMode, setMobileMode] = useState<MobileMode>('map');
   const [rosterFilter, setRosterFilter] = useState<'all' | CreatureKind>('all');
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsDesktopViewport(ev.matches);
+    setIsDesktopViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // Turn Conference Modal
   const [turnConfOpen, setTurnConfOpen] = useState(false);
@@ -672,154 +686,156 @@ export function AdventureStage1Page() {
         </div>
       </section>
 
-      {/* ====================================================================
-          MOBILE DEDICATED MODE BAR (`< lg` screens)
-         ==================================================================== */}
-      <div className="lg:hidden rpg-tablist" role="tablist" aria-label="Abas da mesa mobile">
-        {(
-          [
-            { id: 'map', label: `Mapa (${stage3.maps.length})` },
-            { id: 'sheet', label: 'Ficha' },
-            { id: 'dice', label: `Dados (${stage2.rollRequests.length})` },
-            { id: 'interactions', label: 'NPCs & Troca' },
-            { id: 'turns_weather', label: 'Turnos/Clima' },
-            { id: 'mural', label: 'Mural' },
-            { id: 'chronicle', label: 'Crônica' },
-            { id: 'roster', label: `Elenco (${workspace.creatures.length})` },
-            { id: 'containers', label: 'Baús' },
-          ] as Array<{ id: MobileMode; label: string }>
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={mobileMode === tab.id}
-            onClick={(e) => {
-              setMobileMode(tab.id);
-              e.currentTarget.scrollIntoView({
-                block: 'nearest',
-                inline: 'nearest',
-                container: 'nearest',
-              } as ScrollIntoViewOptions);
-            }}
-            className="rpg-tab"
-          >
-            <span>{tab.label}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* MOBILE EXCLUSIVE CONTENT RENDERING (`< lg`) */}
-      <div className="lg:hidden">
-        {mobileMode === 'map' && (
-          <MapWorkspacePanel
-            workspace={workspace}
-            stage2={stage2}
-            stage3={stage3}
-            currentUserId={user?.id ?? ''}
-            onRefresh={loadAll}
-            onOpenCreatureSheet={(cid) => {
-              setSelectedCreatureId(cid);
-              setMobileMode('sheet');
-            }}
-          />
-        )}
-
-        {mobileMode === 'sheet' &&
-          (activeCreature ? (
-            <CreatureSheetPanel
-              workspace={workspace}
-              stage2={stage2}
-              creature={activeCreature}
-              currentUserId={user?.id ?? ''}
-              onRefresh={loadAll}
-              onSelectCreature={(cid) => {
-                setSelectedCreatureId(cid);
-                setMobileMode('sheet');
-              }}
-              onOpenNewItemModal={(cid) => openNewItemModal('creature', cid)}
-              onOpenTransferModal={openTransferModal}
-              onOpenHistoryModal={(it) => void openHistoryModal(it)}
-            />
-          ) : (
-            <div className="p-6 text-center text-xs" style={{ color: 'var(--fg-muted)' }}>
-              Crie uma ficha para começar.
-            </div>
-          ))}
-
-        {(mobileMode === 'dice' ||
-          mobileMode === 'interactions' ||
-          mobileMode === 'turns_weather') && (
-          <LiveSidePanel
-            workspace={workspace}
-            stage2={stage2}
-            stage3={stage3}
-            currentUserId={user?.id ?? ''}
-            selectedCreatureId={selectedCreatureId}
-            forcedTab={mobileMode}
-            onRefresh={loadAll}
-          />
-        )}
-
-        {mobileMode === 'mural' && (
-          <MuralAndChroniclePanel
-            mode="mural"
-            workspace={workspace}
-            stage2={stage2}
-            currentUserId={user?.id ?? ''}
-            onRefresh={loadAll}
-          />
-        )}
-
-        {mobileMode === 'chronicle' && (
-          <MuralAndChroniclePanel
-            mode="chronicle"
-            workspace={workspace}
-            stage2={stage2}
-            currentUserId={user?.id ?? ''}
-            onRefresh={loadAll}
-          />
-        )}
-
-        {mobileMode === 'containers' && renderContainersSection()}
-
-        {mobileMode === 'roster' && (
-          <section
-            className="rounded-2xl border p-4 flex flex-col gap-3 text-xs"
-            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-          >
-            {workspace.creatures.map((c) => (
+      {!isDesktopViewport ? (
+        <>
+          {/* ================================================================
+              MOBILE / COMPACT WINDOW MODE BAR (`< 1024px` ONLY)
+             ================================================================ */}
+          <div className="rpg-tablist" role="tablist" aria-label="Abas da mesa compacta">
+            {(
+              [
+                { id: 'map', label: `Mapa (${stage3.maps.length})` },
+                { id: 'sheet', label: 'Ficha' },
+                { id: 'dice', label: `Dados (${stage2.rollRequests.length})` },
+                { id: 'interactions', label: 'NPCs & Troca' },
+                { id: 'turns_weather', label: 'Turnos/Clima' },
+                { id: 'mural', label: 'Mural' },
+                { id: 'chronicle', label: 'Crônica' },
+                { id: 'roster', label: `Elenco (${workspace.creatures.length})` },
+                { id: 'containers', label: 'Baús' },
+              ] as Array<{ id: MobileMode; label: string }>
+            ).map((tab) => (
               <button
-                key={c.id}
+                key={tab.id}
                 type="button"
-                onClick={() => {
-                  setSelectedCreatureId(c.id);
-                  setMobileMode('sheet');
+                role="tab"
+                aria-selected={mobileMode === tab.id}
+                onClick={(e) => {
+                  setMobileMode(tab.id);
+                  e.currentTarget.scrollIntoView({
+                    block: 'nearest',
+                    inline: 'nearest',
+                    container: 'nearest',
+                  } as ScrollIntoViewOptions);
                 }}
-                className="p-3 rounded-xl border text-left flex items-center justify-between cursor-pointer"
-                style={{
-                  background:
-                    c.id === selectedCreatureId
-                      ? 'var(--accent-amber-soft)'
-                      : 'var(--bg-elevated)',
-                  borderColor:
-                    c.id === selectedCreatureId
-                      ? 'var(--accent-amber)'
-                      : 'var(--border-subtle)',
-                }}
+                className="rpg-tab"
               >
-                <strong>{c.name}</strong>
-                <span style={{ color: 'var(--fg-muted)' }}>{c.kind}</span>
+                <span>{tab.label}</span>
               </button>
             ))}
-          </section>
-        )}
-      </div>
+          </div>
 
-      {/* ====================================================================
-          DESKTOP MONITOR FLUID 3-ZONE TABLETOP WORKSPACE (`lg:` and up!)
-         ==================================================================== */}
-      <div className="hidden lg:grid lg:grid-cols-12 gap-5 items-start">
+          <div>
+            {mobileMode === 'map' && (
+              <MapWorkspacePanel
+                workspace={workspace}
+                stage2={stage2}
+                stage3={stage3}
+                currentUserId={user?.id ?? ''}
+                onRefresh={loadAll}
+                onOpenCreatureSheet={(cid) => {
+                  setSelectedCreatureId(cid);
+                  setMobileMode('sheet');
+                }}
+              />
+            )}
+
+            {mobileMode === 'sheet' &&
+              (activeCreature ? (
+                <CreatureSheetPanel
+                  workspace={workspace}
+                  stage2={stage2}
+                  creature={activeCreature}
+                  currentUserId={user?.id ?? ''}
+                  onRefresh={loadAll}
+                  onSelectCreature={(cid) => {
+                    setSelectedCreatureId(cid);
+                    setMobileMode('sheet');
+                  }}
+                  onOpenNewItemModal={(cid) => openNewItemModal('creature', cid)}
+                  onOpenTransferModal={openTransferModal}
+                  onOpenHistoryModal={(it) => void openHistoryModal(it)}
+                />
+              ) : (
+                <div className="p-6 text-center text-xs" style={{ color: 'var(--fg-muted)' }}>
+                  Crie uma ficha para começar.
+                </div>
+              ))}
+
+            {(mobileMode === 'dice' ||
+              mobileMode === 'interactions' ||
+              mobileMode === 'turns_weather') && (
+              <LiveSidePanel
+                workspace={workspace}
+                stage2={stage2}
+                stage3={stage3}
+                currentUserId={user?.id ?? ''}
+                selectedCreatureId={selectedCreatureId}
+                forcedTab={mobileMode}
+                onRefresh={loadAll}
+              />
+            )}
+
+            {mobileMode === 'mural' && (
+              <MuralAndChroniclePanel
+                mode="mural"
+                workspace={workspace}
+                stage2={stage2}
+                currentUserId={user?.id ?? ''}
+                onRefresh={loadAll}
+              />
+            )}
+
+            {mobileMode === 'chronicle' && (
+              <MuralAndChroniclePanel
+                mode="chronicle"
+                workspace={workspace}
+                stage2={stage2}
+                currentUserId={user?.id ?? ''}
+                onRefresh={loadAll}
+              />
+            )}
+
+            {mobileMode === 'containers' && renderContainersSection()}
+
+            {mobileMode === 'roster' && (
+              <section
+                className="rounded-2xl border p-4 flex flex-col gap-3 text-xs"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                {workspace.creatures.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCreatureId(c.id);
+                      setMobileMode('sheet');
+                    }}
+                    className="p-3 rounded-xl border text-left flex items-center justify-between cursor-pointer"
+                    style={{
+                      background:
+                        c.id === selectedCreatureId
+                          ? 'var(--accent-amber-soft)'
+                          : 'var(--bg-elevated)',
+                      borderColor:
+                        c.id === selectedCreatureId
+                          ? 'var(--accent-amber)'
+                          : 'var(--border-subtle)',
+                    }}
+                  >
+                    <strong>{c.name}</strong>
+                    <span style={{ color: 'var(--fg-muted)' }}>{c.kind}</span>
+                  </button>
+                ))}
+              </section>
+            )}
+          </div>
+        </>
+      ) : (
+        /* ====================================================================
+            DESKTOP MONITOR FLUID 3-ZONE TABLETOP WORKSPACE (`>= 1024px` ONLY)
+           ==================================================================== */
+        <div className="grid grid-cols-12 gap-5 items-start">
         {/* Left/Center Main Interactive Area (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-4 min-w-0">
           <div className="rpg-tablist" role="tablist" aria-label="Área central da mesa">
@@ -1004,6 +1020,7 @@ export function AdventureStage1Page() {
           />
         </div>
       </div>
+      )}
 
       {/* Turn Conference Modal (2-Step Clock Advance) */}
       <TurnConferenceModal

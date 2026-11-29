@@ -840,7 +840,8 @@ export function registerMapsAndCombatRoutes(
         const mediaFile = path.join(db.mediaDir, parts[0]!, path.basename(parts[1]!));
         if (fs.existsSync(mediaFile)) {
           try {
-            const meta = await sharp(mediaFile).metadata();
+            const fileBuf = await fs.promises.readFile(mediaFile);
+            const meta = await sharp(fileBuf).metadata();
             if (meta.width && meta.height) {
               widthPx = meta.width;
               heightPx = meta.height;
@@ -1066,6 +1067,93 @@ export function registerMapsAndCombatRoutes(
     db.sqlite.prepare('DELETE FROM maps WHERE id = ?').run(mapId);
     emitAdventureSync(adv.id);
     return { ok: true };
+  });
+
+  app.post('/api/maps/:mapId/rotate', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapId = String((req.params as { mapId: string }).mapId);
+    const mapRow = db.sqlite
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(mapId) as Record<string, unknown> | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(String(mapRow.adventure_id));
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre pode girar a imagem do mapa.' });
+    }
+
+    const schema = z.object({
+      degrees: z.union([z.literal(90), z.literal(180), z.literal(270)]).default(90),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'Ângulo inválido (use 90, 180 ou 270).' });
+
+    const degrees = parsed.data.degrees;
+    const curImageUrl = mapRow.image_url ? String(mapRow.image_url) : null;
+    let nextImageUrl = curImageUrl;
+    let nextW =
+      degrees === 90 || degrees === 270 ? Number(mapRow.height_px) : Number(mapRow.width_px);
+    let nextH =
+      degrees === 90 || degrees === 270 ? Number(mapRow.width_px) : Number(mapRow.height_px);
+
+    if (curImageUrl && curImageUrl.startsWith('/api/media/')) {
+      const parts = curImageUrl.replace('/api/media/', '').split('/');
+      if (parts.length === 2) {
+        const campFolder = parts[0]!;
+        const oldFile = path.join(db.mediaDir, campFolder, path.basename(parts[1]!));
+        if (fs.existsSync(oldFile)) {
+          const oldBuf = await fs.promises.readFile(oldFile);
+          const rotated = await sharp(oldBuf)
+            .rotate(degrees)
+            .webp({ quality: 86, effort: 4 })
+            .toBuffer({ resolveWithObject: true });
+
+          const newFileName = `map-${crypto.randomUUID()}.webp`;
+          const newFilePath = path.join(db.mediaDir, campFolder, newFileName);
+          await fs.promises.writeFile(newFilePath, rotated.data);
+
+          nextImageUrl = `/api/media/${campFolder}/${newFileName}`;
+          nextW = rotated.info.width;
+          nextH = rotated.info.height;
+
+          try {
+            await fs.promises.unlink(oldFile);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      }
+    }
+
+    const sizePx = Number(mapRow.grid_size_px ?? 60);
+    const offX = Number(mapRow.grid_offset_x_px ?? 0);
+    const offY = Number(mapRow.grid_offset_y_px ?? 0);
+    const nextCols = Math.max(4, Math.min(200, Math.floor((nextW - offX) / sizePx)));
+    const nextRows = Math.max(4, Math.min(200, Math.floor((nextH - offY) / sizePx)));
+
+    db.sqlite
+      .prepare(
+        'UPDATE maps SET image_url = ?, width_px = ?, height_px = ?, grid_cols = ?, grid_rows = ? WHERE id = ?'
+      )
+      .run(nextImageUrl, nextW, nextH, nextCols, nextRows, mapId);
+
+    const freshMap = db.sqlite.prepare('SELECT * FROM maps WHERE id = ?').get(mapId) as Record<
+      string,
+      unknown
+    >;
+    syncTacticalMapExploredCells(freshMap, adv.campaign_id, adv.id);
+    emitAdventureSync(adv.id);
+
+    return {
+      ok: true,
+      imageUrl: nextImageUrl,
+      widthPx: nextW,
+      heightPx: nextH,
+      gridCols: nextCols,
+      gridRows: nextRows,
+    };
   });
 
   // ==========================================================================
