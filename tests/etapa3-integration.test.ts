@@ -698,5 +698,152 @@ describe('Stage 3 End-to-End Invariants (Macro Fog, Grid Calibration, Blocked/En
     );
     expect(gimliTok?.xCell).toBe(11);
     expect(gimliTok?.yCell).toBe(7);
+
+    // 10. Pixel-Precision Sub-Quadrant Segments, Passable Fences & Windows Carved into Solid Walls
+    // 10a. Sub-quadrant wall segment: start at corner (2, 3) and end 10px at 30° on a 60px grid
+    const subPxWall = await callApi<{ id: string; wallKind: string }>(
+      `/api/maps/${tacMapId}/walls`,
+      {
+        method: 'POST',
+        token: gmToken,
+        json: {
+          wallKind: 'wall',
+          x1: 2,
+          y1: 3,
+          x2: Number((2 + (10 * Math.cos(Math.PI / 6)) / 60).toFixed(6)),
+          y2: Number((3 - (10 * Math.sin(Math.PI / 6)) / 60).toFixed(6)),
+        },
+      }
+    );
+    expect(subPxWall.status).toBe(200);
+    expect(subPxWall.data.wallKind).toBe('wall');
+
+    // 10b. Full-height passable fence (`passable_wall`) at x = 12.0 (y = 0..16) -> player MUST cross it and CAN!
+    const fenceRes = await callApi<{ id: string; wallKind: string }>(
+      `/api/maps/${tacMapId}/walls`,
+      {
+        method: 'POST',
+        token: gmToken,
+        json: {
+          wallKind: 'passable_wall',
+          x1: 12,
+          y1: 0,
+          x2: 12,
+          y2: 16,
+        },
+      }
+    );
+    expect(fenceRes.status).toBe(200);
+    expect(fenceRes.data.wallKind).toBe('passable_wall');
+
+    const crossFence = await callApi(`/api/tokens/${gimliTok!.id}/move`, {
+      method: 'PATCH',
+      token: lucasToken,
+      json: { xCell: 12, yCell: 7 },
+    });
+    expect(crossFence.status).toBe(200);
+
+    // 10c. Full-height solid blocking wall at x = 13.0 (y = 0..16) + illuminated Orc behind it at (14, 7)
+    const solidWallRes = await callApi<{ id: string }>(`/api/maps/${tacMapId}/walls`, {
+      method: 'POST',
+      token: gmToken,
+      json: {
+        wallKind: 'wall',
+        x1: 13,
+        y1: 0,
+        x2: 13,
+        y2: 16,
+      },
+    });
+    expect(solidWallRes.status).toBe(200);
+
+    await callApi(`/api/maps/${tacMapId}`, {
+      method: 'PATCH',
+      token: gmToken,
+      json: { ambientLight: 'bright' },
+    });
+
+    const orcBehindWallId = (
+      await callApi<{ id: string }>(`/api/adventures/${adventureId}/creatures`, {
+        method: 'POST',
+        token: gmToken,
+        json: { kind: 'monster_instance', name: 'Orc Arqueiro', visibilityScope: 'public' },
+      })
+    ).data.id;
+
+    await callApi(`/api/maps/${tacMapId}/tokens`, {
+      method: 'POST',
+      token: gmToken,
+      json: { creatureId: orcBehindWallId, xCell: 14, yCell: 7 },
+    });
+
+    // Solid full-height wall blocks both movement (409) AND line-of-sight to Orc at (14, 7)
+    const blockedBySolid = await callApi(`/api/tokens/${gimliTok!.id}/move`, {
+      method: 'PATCH',
+      token: lucasToken,
+      json: { xCell: 13, yCell: 7 },
+    });
+    expect(blockedBySolid.status).toBe(409);
+
+    const s3BeforeWindow = await callApi<Stage3SupplementPayload>(
+      `/api/adventures/${adventureId}/stage3`,
+      { token: lucasToken }
+    );
+    expect(
+      s3BeforeWindow.data.tokensByMap[tacMapId]?.some((t) => t.creatureId === orcBehindWallId)
+    ).toBe(false);
+
+    // 10d. Place a Window (`wallKind: 'window'`) right ON TOP of the x = 13 wall (y = 6.9..7.9)!
+    // Server automatically carves the solid wall around the window so LoS passes through while closed!
+    const winRes = await callApi<{ id: string; wallKind: string }>(
+      `/api/maps/${tacMapId}/walls`,
+      {
+        method: 'POST',
+        token: gmToken,
+        json: {
+          wallKind: 'window',
+          x1: 13,
+          y1: 6.9,
+          x2: 13,
+          y2: 7.9,
+        },
+      }
+    );
+    expect(winRes.status).toBe(200);
+    expect(winRes.data.wallKind).toBe('window');
+
+    const s3WithClosedWindow = await callApi<Stage3SupplementPayload>(
+      `/api/adventures/${adventureId}/stage3`,
+      { token: lucasToken }
+    );
+    // Player NOW sees Orc Arqueiro through the closed glass/barred window!
+    expect(
+      s3WithClosedWindow.data.tokensByMap[tacMapId]?.some(
+        (t) => t.creatureId === orcBehindWallId
+      )
+    ).toBe(true);
+
+    // Closed window STILL blocks normal movement through it (409)!
+    const blockedByClosedWindow = await callApi(`/api/tokens/${gimliTok!.id}/move`, {
+      method: 'PATCH',
+      token: lucasToken,
+      json: { xCell: 13, yCell: 7 },
+    });
+    expect(blockedByClosedWindow.status).toBe(409);
+
+    // GM opens the window (`isOpen: true`) -> Gimli can now climb/jump through to (13, 7)!
+    const openWin = await callApi(`/api/walls/${winRes.data.id}`, {
+      method: 'PATCH',
+      token: gmToken,
+      json: { isOpen: true },
+    });
+    expect(openWin.status).toBe(200);
+
+    const climbOpenWindow = await callApi(`/api/tokens/${gimliTok!.id}/move`, {
+      method: 'PATCH',
+      token: lucasToken,
+      json: { xCell: 13, yCell: 7 },
+    });
+    expect(climbOpenWindow.status).toBe(200);
   });
 });

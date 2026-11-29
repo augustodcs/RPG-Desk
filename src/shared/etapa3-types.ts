@@ -5,6 +5,7 @@ export type MapType = 'macro' | 'tactical';
 export type OccupationMode = 'blocked' | 'free';
 export type AmbientLightLevel = 'bright' | 'dim' | 'dark';
 export type MapPinType = 'location' | 'loot_container' | 'note' | 'portal';
+export type MapWallKind = 'wall' | 'passable_wall' | 'door' | 'window';
 
 export interface GridStyleConfig {
   color: string;
@@ -106,6 +107,7 @@ export interface MapTokenRecord {
 export interface MapWallRecord {
   id: string;
   mapId: string;
+  wallKind: MapWallKind;
   x1: number;
   y1: number;
   x2: number;

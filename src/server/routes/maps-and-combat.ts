@@ -7,6 +7,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
 import { rollUniformDie } from '../../shared/engine/dice.js';
 import {
+  carveOpeningInCollinearWalls,
   computeVisibilityGrid,
   getOccupiedGridCells,
   isMacroPointRevealed,
@@ -38,6 +39,7 @@ import type {
   MapRecord,
   MapTokenRecord,
   MapType,
+  MapWallKind,
   MapWallRecord,
   OccupationMode,
   Stage3SupplementPayload,
@@ -296,18 +298,26 @@ export function registerMapsAndCombatRoutes(
       .prepare('SELECT * FROM map_walls WHERE map_id = ? ORDER BY created_at ASC')
       .all(mapId) as Array<Record<string, unknown>>;
 
-    const walls: MapWallRecord[] = wallRows.map((w) => ({
-      id: String(w.id),
-      mapId,
-      x1: Number(w.x1),
-      y1: Number(w.y1),
-      x2: Number(w.x2),
-      y2: Number(w.y2),
-      blocksLight: Boolean(w.blocks_light),
-      blocksMovement: Boolean(w.blocks_movement),
-      isDoor: Boolean(w.is_door),
-      isOpen: Boolean(w.is_open),
-    }));
+    const walls: MapWallRecord[] = wallRows.map((w) => {
+      const isDoor = Boolean(w.is_door);
+      const rawKind = w.wall_kind ? String(w.wall_kind) : isDoor ? 'door' : 'wall';
+      const wallKind = (
+        ['wall', 'passable_wall', 'door', 'window'].includes(rawKind) ? rawKind : 'wall'
+      ) as MapWallKind;
+      return {
+        id: String(w.id),
+        mapId,
+        wallKind,
+        x1: Number(w.x1),
+        y1: Number(w.y1),
+        x2: Number(w.x2),
+        y2: Number(w.y2),
+        blocksLight: Boolean(w.blocks_light),
+        blocksMovement: Boolean(w.blocks_movement),
+        isDoor: isDoor || wallKind === 'door',
+        isOpen: Boolean(w.is_open),
+      };
+    });
 
     const tokenRows = db.sqlite
       .prepare(
@@ -1494,43 +1504,129 @@ export function registerMapsAndCombatRoutes(
     }
 
     const schema = z.object({
-      x1: z.number().min(0).max(300),
-      y1: z.number().min(0).max(300),
-      x2: z.number().min(0).max(300),
-      y2: z.number().min(0).max(300),
-      blocksLight: z.boolean().default(true),
-      blocksMovement: z.boolean().default(true),
-      isDoor: z.boolean().default(false),
+      wallKind: z.enum(['wall', 'passable_wall', 'door', 'window']).optional(),
+      x1: z.number().min(-50).max(500),
+      y1: z.number().min(-50).max(500),
+      x2: z.number().min(-50).max(500),
+      y2: z.number().min(-50).max(500),
+      blocksLight: z.boolean().optional(),
+      blocksMovement: z.boolean().optional(),
+      isDoor: z.boolean().optional(),
       isOpen: z.boolean().default(false),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Segmento de parede inválido.' });
 
     const d = parsed.data;
+    const resolvedKind: MapWallKind =
+      d.wallKind ??
+      (d.isDoor ? 'door' : d.blocksMovement === false ? 'passable_wall' : 'wall');
+    const blocksLight =
+      d.blocksLight ?? (resolvedKind === 'wall' || resolvedKind === 'door');
+    const blocksMovement =
+      d.blocksMovement ?? (resolvedKind !== 'passable_wall');
+    const isDoor = resolvedKind === 'door';
     const wallId = crypto.randomUUID();
 
-    db.sqlite
-      .prepare(
-        `INSERT INTO map_walls (
-          id, map_id, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        wallId,
-        mapId,
-        d.x1,
-        d.y1,
-        d.x2,
-        d.y2,
-        d.blocksLight ? 1 : 0,
-        d.blocksMovement ? 1 : 0,
-        d.isDoor ? 1 : 0,
-        d.isOpen ? 1 : 0
-      );
+    let finalX1 = d.x1;
+    let finalY1 = d.y1;
+    let finalX2 = d.x2;
+    let finalY2 = d.y2;
+
+    db.runTransaction(() => {
+      if (resolvedKind === 'door' || resolvedKind === 'window') {
+        const existingRows = db.sqlite
+          .prepare('SELECT * FROM map_walls WHERE map_id = ?')
+          .all(mapId) as Array<Record<string, unknown>>;
+
+        const existingWalls = existingRows.map((w) => {
+          const wDoor = Boolean(w.is_door);
+          const wKind = (w.wall_kind ? String(w.wall_kind) : wDoor ? 'door' : 'wall') as MapWallKind;
+          return {
+            id: String(w.id),
+            wallKind: wKind,
+            x1: Number(w.x1),
+            y1: Number(w.y1),
+            x2: Number(w.x2),
+            y2: Number(w.y2),
+            blocksLight: Boolean(w.blocks_light),
+            blocksMovement: Boolean(w.blocks_movement),
+            isDoor: wDoor || wKind === 'door',
+            isOpen: Boolean(w.is_open),
+          };
+        });
+
+        const gridSizePx = Math.max(16, Number(mapRow.grid_size_px ?? 60));
+        const tolCells = Math.max(0.16, 8 / gridSizePx);
+        const carved = carveOpeningInCollinearWalls(
+          existingWalls,
+          d.x1,
+          d.y1,
+          d.x2,
+          d.y2,
+          tolCells
+        );
+
+        finalX1 = carved.openingX1;
+        finalY1 = carved.openingY1;
+        finalX2 = carved.openingX2;
+        finalY2 = carved.openingY2;
+
+        if (carved.deletedWallIds.length > 0) {
+          const delWallStmt = db.sqlite.prepare(
+            'DELETE FROM map_walls WHERE id = ? AND map_id = ?'
+          );
+          for (const wid of carved.deletedWallIds) {
+            delWallStmt.run(wid, mapId);
+          }
+
+          const insSegStmt = db.sqlite.prepare(
+            `INSERT INTO map_walls (
+              id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          );
+          for (const seg of carved.replacementSegments) {
+            insSegStmt.run(
+              crypto.randomUUID(),
+              mapId,
+              seg.sourceWall.wallKind ?? 'wall',
+              seg.x1,
+              seg.y1,
+              seg.x2,
+              seg.y2,
+              seg.sourceWall.blocksLight ? 1 : 0,
+              seg.sourceWall.blocksMovement ? 1 : 0,
+              seg.sourceWall.isDoor ? 1 : 0,
+              seg.sourceWall.isOpen ? 1 : 0
+            );
+          }
+        }
+      }
+
+      db.sqlite
+        .prepare(
+          `INSERT INTO map_walls (
+            id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          wallId,
+          mapId,
+          resolvedKind,
+          finalX1,
+          finalY1,
+          finalX2,
+          finalY2,
+          blocksLight ? 1 : 0,
+          blocksMovement ? 1 : 0,
+          isDoor ? 1 : 0,
+          d.isOpen ? 1 : 0
+        );
+    });
 
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
-    return { id: wallId };
+    return { id: wallId, wallKind: resolvedKind };
   });
 
   app.patch('/api/walls/:wallId', async (req, reply) => {
@@ -2092,8 +2188,8 @@ export function registerMapsAndCombatRoutes(
       label: z.string().trim().min(1).max(80).default('Braseiro / Luz'),
       attachedTokenId: z.string().uuid().nullable().optional(),
       attachedItemId: z.string().uuid().nullable().optional(),
-      xCell: z.number().min(0).max(300).nullable().optional(),
-      yCell: z.number().min(0).max(300).nullable().optional(),
+      xCell: z.number().min(-50).max(500).nullable().optional(),
+      yCell: z.number().min(-50).max(500).nullable().optional(),
       brightRadiusCells: z.number().min(0.5).max(60).default(4),
       dimRadiusCells: z.number().min(0.5).max(80).default(6),
       color: z.string().trim().max(24).default('#fbbf24'),

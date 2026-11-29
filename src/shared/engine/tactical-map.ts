@@ -7,6 +7,7 @@ import {
   type AmbientLightLevel,
   type CellVisionCode,
   type MacroRevealShape,
+  type MapWallKind,
   type OccupationMode,
 } from '../etapa3-types.js';
 
@@ -108,6 +109,8 @@ export function segmentsIntersect(
 }
 
 export interface MinimalWall {
+  id?: string;
+  wallKind?: MapWallKind;
   x1: number;
   y1: number;
   x2: number;
@@ -116,6 +119,10 @@ export interface MinimalWall {
   blocksMovement: boolean;
   isDoor: boolean;
   isOpen: boolean;
+}
+
+export function isOpenableWall(w: MinimalWall): boolean {
+  return Boolean(w.isDoor) || w.wallKind === 'door' || w.wallKind === 'window';
 }
 
 export interface MinimalCellOverride {
@@ -309,7 +316,7 @@ export function computeReachableCells(params: {
     }
   }
 
-  const closedMoveWalls = walls.filter((w) => w.blocksMovement && !(w.isDoor && w.isOpen));
+  const closedMoveWalls = walls.filter((w) => w.blocksMovement && !(isOpenableWall(w) && w.isOpen));
   const distSteps = new Int32Array(gridCols * gridRows).fill(-1);
 
   if (startX < 0 || startX >= gridCols || startY < 0 || startY >= gridRows) {
@@ -691,7 +698,7 @@ export function computeVisibilityGrid(params: {
     }
   }
 
-  const opaqueWalls = walls.filter((w) => w.blocksLight && !(w.isDoor && w.isOpen));
+  const opaqueWalls = walls.filter((w) => w.blocksLight && !(isOpenableWall(w) && w.isOpen));
 
   // 1. Compute scene illumination per cell
   const baseIllum: CellVisionCode =
@@ -852,4 +859,108 @@ export function isMacroPointRevealed(
     }
   }
   return false;
+}
+
+export interface CarveOpeningResult<T extends MinimalWall & { id: string }> {
+  openingX1: number;
+  openingY1: number;
+  openingX2: number;
+  openingY2: number;
+  deletedWallIds: string[];
+  replacementSegments: Array<{
+    sourceWall: T;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  }>;
+}
+
+/**
+ * When a door or window segment `(x1, y1) -> (x2, y2)` is placed along an existing
+ * solid or passable wall segment, carves out the overlapping interval so light/sight
+ * (for windows) or open passage (for opened doors/windows) is not occluded by the host wall.
+ */
+export function carveOpeningInCollinearWalls<T extends MinimalWall & { id: string }>(
+  existingWalls: T[],
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  collinearToleranceCells = 0.16
+): CarveOpeningResult<T> {
+  let openingX1 = x1;
+  let openingY1 = y1;
+  let openingX2 = x2;
+  let openingY2 = y2;
+  let bestDistSum = Number.POSITIVE_INFINITY;
+
+  const deletedWallIds: string[] = [];
+  const replacementSegments: CarveOpeningResult<T>['replacementSegments'] = [];
+  const minPiece = 0.02;
+
+  for (const w of existingWalls) {
+    if (isOpenableWall(w)) continue;
+    const vx = w.x2 - w.x1;
+    const vy = w.y2 - w.y1;
+    const lenAB = Math.hypot(vx, vy);
+    if (lenAB < 1e-4) continue;
+
+    const dirX = vx / lenAB;
+    const dirY = vy / lenAB;
+    const dist1 = Math.abs((x1 - w.x1) * dirY - (y1 - w.y1) * dirX);
+    const dist2 = Math.abs((x2 - w.x1) * dirY - (y2 - w.y1) * dirX);
+
+    if (dist1 > collinearToleranceCells || dist2 > collinearToleranceCells) {
+      continue;
+    }
+
+    const t1 = (x1 - w.x1) * dirX + (y1 - w.y1) * dirY;
+    const t2 = (x2 - w.x1) * dirX + (y2 - w.y1) * dirY;
+    const openStart = Math.max(0, Math.min(t1, t2));
+    const openEnd = Math.min(lenAB, Math.max(t1, t2));
+
+    if (openEnd - openStart <= minPiece) {
+      continue;
+    }
+
+    deletedWallIds.push(w.id);
+
+    if (dist1 + dist2 < bestDistSum) {
+      bestDistSum = dist1 + dist2;
+      openingX1 = Number((w.x1 + dirX * t1).toFixed(6));
+      openingY1 = Number((w.y1 + dirY * t1).toFixed(6));
+      openingX2 = Number((w.x1 + dirX * t2).toFixed(6));
+      openingY2 = Number((w.y1 + dirY * t2).toFixed(6));
+    }
+
+    if (openStart > minPiece) {
+      replacementSegments.push({
+        sourceWall: w,
+        x1: w.x1,
+        y1: w.y1,
+        x2: Number((w.x1 + dirX * openStart).toFixed(6)),
+        y2: Number((w.y1 + dirY * openStart).toFixed(6)),
+      });
+    }
+
+    if (lenAB - openEnd > minPiece) {
+      replacementSegments.push({
+        sourceWall: w,
+        x1: Number((w.x1 + dirX * openEnd).toFixed(6)),
+        y1: Number((w.y1 + dirY * openEnd).toFixed(6)),
+        x2: w.x2,
+        y2: w.y2,
+      });
+    }
+  }
+
+  return {
+    openingX1,
+    openingY1,
+    openingX2,
+    openingY2,
+    deletedWallIds,
+    replacementSegments,
+  };
 }

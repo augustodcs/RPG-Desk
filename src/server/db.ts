@@ -970,6 +970,33 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
     });
   }
 
+  // Migration 005: Wall Categories (Blocking vs Passable Fence) & Interactive Windows
+  const hasMig5 = sqlite.prepare('SELECT version FROM schema_migrations WHERE version = 5').get();
+  if (!hasMig5) {
+    runTransaction(() => {
+      const wallCols = sqlite.prepare("PRAGMA table_info('map_walls')").all() as Array<{
+        name: string;
+      }>;
+      if (!wallCols.some((c) => c.name === 'wall_kind')) {
+        sqlite.exec(`
+          ALTER TABLE map_walls
+          ADD COLUMN wall_kind TEXT NOT NULL DEFAULT 'wall'
+          CHECK (wall_kind IN ('wall', 'passable_wall', 'door', 'window'));
+        `);
+      }
+
+      sqlite.exec(`
+        UPDATE map_walls
+        SET wall_kind = 'door'
+        WHERE is_door = 1 AND wall_kind = 'wall';
+      `);
+
+      sqlite
+        .prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)')
+        .run(5, '005_etapa3_wall_categories_and_windows');
+    });
+  }
+
   // Idempotent Seed: Official Old Dragon System Preset
   const existingPreset = sqlite
     .prepare('SELECT id FROM rule_templates WHERE id = ?')

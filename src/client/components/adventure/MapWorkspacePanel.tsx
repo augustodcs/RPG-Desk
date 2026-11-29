@@ -56,6 +56,8 @@ import type {
   MapRecord,
   MapTokenRecord,
   MapType,
+  MapWallKind,
+  MapWallRecord,
   Stage3SupplementPayload,
 } from '@shared/etapa3-types.ts';
 import type { VisibilityScope } from '@shared/types.js';
@@ -76,10 +78,93 @@ type GmMapTool =
   | 'paint_env'
   | 'erase_cell'
   | 'draw_wall'
+  | 'draw_passable_wall'
   | 'draw_door'
+  | 'draw_window'
   | 'add_light'
   | 'macro_reveal'
   | 'add_pin';
+
+interface PixelAnchorPoint {
+  pxX: number;
+  pxY: number;
+  exactCellX: number;
+  exactCellY: number;
+  xPct: number;
+  yPct: number;
+  snappedToWall: boolean;
+}
+
+function isSegmentDrawTool(
+  tool: GmMapTool
+): tool is 'draw_wall' | 'draw_passable_wall' | 'draw_door' | 'draw_window' {
+  return (
+    tool === 'draw_wall' ||
+    tool === 'draw_passable_wall' ||
+    tool === 'draw_door' ||
+    tool === 'draw_window'
+  );
+}
+
+function toolToWallKind(
+  tool: 'draw_wall' | 'draw_passable_wall' | 'draw_door' | 'draw_window'
+): MapWallKind {
+  switch (tool) {
+    case 'draw_passable_wall':
+      return 'passable_wall';
+    case 'draw_door':
+      return 'door';
+    case 'draw_window':
+      return 'window';
+    case 'draw_wall':
+    default:
+      return 'wall';
+  }
+}
+
+function WallSolidGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <line x1="1.5" y1="6.2" x2="14.5" y2="6.2" />
+      <line x1="1.5" y1="9.8" x2="14.5" y2="9.8" />
+      <line x1="6" y1="2.5" x2="6" y2="6.2" />
+      <line x1="10" y1="6.2" x2="10" y2="9.8" />
+      <line x1="6" y1="9.8" x2="6" y2="13.5" />
+    </svg>
+  );
+}
+
+function FencePassableGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+      <line x1="3.5" y1="3" x2="3.5" y2="13.5" />
+      <line x1="8" y1="3" x2="8" y2="13.5" />
+      <line x1="12.5" y1="3" x2="12.5" y2="13.5" />
+      <line x1="1.5" y1="6.5" x2="14.5" y2="6.5" />
+      <line x1="1.5" y1="10.5" x2="14.5" y2="10.5" />
+    </svg>
+  );
+}
+
+function WindowPaneGlyph({ isOpen = false }: { isOpen?: boolean }) {
+  if (isOpen) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2" y="2.5" width="12" height="11" rx="1.2" strokeOpacity="0.45" />
+        <polygon points="2,2.5 5.5,4.2 5.5,11.8 2,13.5" fill="currentColor" fillOpacity="0.22" />
+        <polygon points="14,2.5 10.5,4.2 10.5,11.8 14,13.5" fill="currentColor" fillOpacity="0.22" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="1.2" />
+      <line x1="8" y1="2.5" x2="8" y2="13.5" />
+      <line x1="2" y1="8" x2="14" y2="8" />
+    </svg>
+  );
+}
 
 interface MapWorkspacePanelProps {
   workspace: AdventureWorkspacePayload;
@@ -227,7 +312,8 @@ export function MapWorkspacePanel({
   const isBrushingRef = useRef(false);
   const lastAutoFitKeyRef = useRef<string>('');
 
-  const [wallAnchor, setWallAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [wallAnchor, setWallAnchor] = useState<PixelAnchorPoint | null>(null);
+  const [hoverAnchor, setHoverAnchor] = useState<PixelAnchorPoint | null>(null);
   const [macroRevealTargetUid, setMacroRevealTargetUid] = useState<string>('all');
   const [macroRevealRadius, setMacroRevealRadius] = useState<number>(16);
 
@@ -251,9 +337,12 @@ export function MapWorkspacePanel({
   const [nmGridPx, setNmGridPx] = useState(60);
   const [nmSubmitting, setNmSubmitting] = useState(false);
 
-  const [newPinCoords, setNewPinCoords] = useState<{ xPct: number; yPct: number } | null>(
-    null
-  );
+  const [newPinCoords, setNewPinCoords] = useState<{
+    xPct: number;
+    yPct: number;
+    pxX: number;
+    pxY: number;
+  } | null>(null);
   const [pinTitle, setPinTitle] = useState('');
   const [pinDesc, setPinDesc] = useState('');
   const [pinType, setPinType] = useState<MapPinType>('location');
@@ -292,6 +381,7 @@ export function MapWorkspacePanel({
     setCalOpacity(currentMap.gridStyle.opacity);
     setCalMeters(currentMap.metersPerCell);
     setWallAnchor(null);
+    setHoverAnchor(null);
     setMoveError(null);
     setPinnedOpenPinId(null);
     setPlacingCreatureId(null);
@@ -304,6 +394,7 @@ export function MapWorkspacePanel({
     if (nextMode === 'play') {
       setGmTool('select');
       setWallAnchor(null);
+      setHoverAnchor(null);
       setPaintedCellsDraft([]);
     }
   }, []);
@@ -340,6 +431,11 @@ export function MapWorkspacePanel({
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        if (wallAnchor) {
+          setWallAnchor(null);
+          setSrStatusMessage('Ponto inicial cancelado.');
+          return;
+        }
         if (placingCreatureId) {
           setPlacingCreatureId(null);
           setPlacementPreviewCell(null);
@@ -361,7 +457,15 @@ export function MapWorkspacePanel({
       document.removeEventListener('fullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isFullscreen, placingCreatureId, hoveredPinId, pinnedOpenPinId, newMapOpen, newPinCoords]);
+  }, [
+    isFullscreen,
+    wallAnchor,
+    placingCreatureId,
+    hoveredPinId,
+    pinnedOpenPinId,
+    newMapOpen,
+    newPinCoords,
+  ]);
 
   // NON-PASSIVE WHEEL & TOUCHPAD PINCH LISTENER: prevents browser page zoom while zooming map!
   useEffect(() => {
@@ -786,22 +890,116 @@ export function MapWorkspacePanel({
       const rect = vp.getBoundingClientRect();
       const worldX = (clientX - rect.left - pan.x) / zoom;
       const worldY = (clientY - rect.top - pan.y) / zoom;
+      const pxX = Math.max(0, Math.min(currentMap.widthPx, Math.round(worldX)));
+      const pxY = Math.max(0, Math.min(currentMap.heightPx, Math.round(worldY)));
       const rawCellX = (worldX - effectiveOffX) / effectiveSizePx;
       const rawCellY = (worldY - effectiveOffY) / effectiveSizePx;
-      const xPct = Math.max(0, Math.min(100, (worldX / currentMap.widthPx) * 100));
-      const yPct = Math.max(0, Math.min(100, (worldY / currentMap.heightPx) * 100));
+      const xPct = Math.max(0, Math.min(100, (pxX / currentMap.widthPx) * 100));
+      const yPct = Math.max(0, Math.min(100, (pxY / currentMap.heightPx) * 100));
       return {
         worldX,
         worldY,
+        pxX,
+        pxY,
         rawCellX,
         rawCellY,
         cellX: Math.floor(rawCellX),
         cellY: Math.floor(rawCellY),
-        xPct: Number(xPct.toFixed(2)),
-        yPct: Number(yPct.toFixed(2)),
+        xPct: Number(xPct.toFixed(6)),
+        yPct: Number(yPct.toFixed(6)),
       };
     },
     [currentMap, pan.x, pan.y, zoom, effectiveOffX, effectiveOffY, effectiveSizePx]
+  );
+
+  const resolvePixelAnchor = useCallback(
+    (clientX: number, clientY: number, shiftKey = false, altKey = false): PixelAnchorPoint | null => {
+      const pt = clientPointToWorld(clientX, clientY);
+      if (!pt || !currentMap) return null;
+
+      let pxX = pt.pxX;
+      let pxY = pt.pxY;
+      let snappedToWall = false;
+
+      // Optional Shift helper: locks angle to 15° increments (e.g. 0°, 30°, 45°, 90°) at exact pixel length!
+      if (wallAnchor && shiftKey && isSegmentDrawTool(gmTool)) {
+        const dx = pxX - wallAnchor.pxX;
+        const dy = pxY - wallAnchor.pxY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0.5) {
+          const stepRad = (15 * Math.PI) / 180;
+          const snappedRad = Math.round(Math.atan2(dy, dx) / stepRad) * stepRad;
+          pxX = Math.max(
+            0,
+            Math.min(currentMap.widthPx, Math.round(wallAnchor.pxX + Math.cos(snappedRad) * dist))
+          );
+          pxY = Math.max(
+            0,
+            Math.min(currentMap.heightPx, Math.round(wallAnchor.pxY + Math.sin(snappedRad) * dist))
+          );
+        }
+      }
+
+      // Gentle magnetic projection onto existing walls when placing a Door or Window (hold Alt for raw free pixel)
+      if (
+        (gmTool === 'draw_door' || gmTool === 'draw_window') &&
+        !altKey &&
+        currentMap.mapType === 'tactical'
+      ) {
+        const maxDistPx = 7 / Math.max(0.2, zoom);
+        let bestDist = maxDistPx;
+        let bestProjX = pxX;
+        let bestProjY = pxY;
+
+        for (const w of mapWalls) {
+          if (w.isDoor || w.wallKind === 'door' || w.wallKind === 'window') continue;
+          const wx1 = effectiveOffX + w.x1 * effectiveSizePx;
+          const wy1 = effectiveOffY + w.y1 * effectiveSizePx;
+          const wx2 = effectiveOffX + w.x2 * effectiveSizePx;
+          const wy2 = effectiveOffY + w.y2 * effectiveSizePx;
+          const dx = wx2 - wx1;
+          const dy = wy2 - wy1;
+          const lenSq = dx * dx + dy * dy;
+          if (lenSq <= 1e-6) continue;
+          const t = Math.max(0, Math.min(1, ((pxX - wx1) * dx + (pxY - wy1) * dy) / lenSq));
+          const projX = wx1 + t * dx;
+          const projY = wy1 + t * dy;
+          const dist = Math.hypot(pxX - projX, pxY - projY);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            bestProjX = Number(projX.toFixed(2));
+            bestProjY = Number(projY.toFixed(2));
+            snappedToWall = true;
+          }
+        }
+
+        if (snappedToWall) {
+          pxX = bestProjX;
+          pxY = bestProjY;
+        }
+      }
+
+      return {
+        pxX,
+        pxY,
+        exactCellX: Number(((pxX - effectiveOffX) / effectiveSizePx).toFixed(6)),
+        exactCellY: Number(((pxY - effectiveOffY) / effectiveSizePx).toFixed(6)),
+        xPct: Number(Math.max(0, Math.min(100, (pxX / currentMap.widthPx) * 100)).toFixed(6)),
+        yPct: Number(Math.max(0, Math.min(100, (pxY / currentMap.heightPx) * 100)).toFixed(6)),
+        snappedToWall,
+      };
+    },
+    [
+      clientPointToWorld,
+      currentMap,
+      wallAnchor,
+      gmTool,
+      zoom,
+      mapWalls,
+      effectiveOffX,
+      effectiveOffY,
+      effectiveSizePx,
+    ]
   );
 
   const currentMapId = currentMap?.id ?? null;
@@ -1119,25 +1317,26 @@ export function MapWorkspacePanel({
         return;
       }
 
-      if (
-        currentMap.mapType === 'tactical' &&
-        (gmTool === 'draw_wall' || gmTool === 'draw_door')
-      ) {
-        const snapPt = { x: Math.round(pt.rawCellX), y: Math.round(pt.rawCellY) };
+      if (currentMap.mapType === 'tactical' && isSegmentDrawTool(gmTool)) {
+        const anchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
+        if (!anchor) return;
         if (!wallAnchor) {
-          setWallAnchor(snapPt);
+          setWallAnchor(anchor);
+          setHoverAnchor(anchor);
         } else {
-          if (wallAnchor.x !== snapPt.x || wallAnchor.y !== snapPt.y) {
+          if (Math.hypot(anchor.pxX - wallAnchor.pxX, anchor.pxY - wallAnchor.pxY) >= 1) {
+            const wallKind = toolToWallKind(gmTool);
             void apiFetch(`/api/maps/${currentMap.id}/walls`, {
               method: 'POST',
               json: {
-                x1: wallAnchor.x,
-                y1: wallAnchor.y,
-                x2: snapPt.x,
-                y2: snapPt.y,
-                blocksLight: true,
-                blocksMovement: true,
-                isDoor: gmTool === 'draw_door',
+                wallKind,
+                x1: wallAnchor.exactCellX,
+                y1: wallAnchor.exactCellY,
+                x2: anchor.exactCellX,
+                y2: anchor.exactCellY,
+                blocksLight: wallKind === 'wall' || wallKind === 'door',
+                blocksMovement: wallKind !== 'passable_wall',
+                isDoor: wallKind === 'door',
                 isOpen: false,
               },
             }).then(() => onRefresh());
@@ -1148,12 +1347,14 @@ export function MapWorkspacePanel({
       }
 
       if (currentMap.mapType === 'tactical' && gmTool === 'add_light') {
+        const anchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
+        if (!anchor) return;
         void apiFetch(`/api/maps/${currentMap.id}/lights`, {
           method: 'POST',
           json: {
             label: 'Braseiro / Tocha de Parede',
-            xCell: pt.cellX + 0.5,
-            yCell: pt.cellY + 0.5,
+            xCell: anchor.exactCellX,
+            yCell: anchor.exactCellY,
             brightRadiusCells: 4,
             dimRadiusCells: 6,
             color: '#fbbf24',
@@ -1180,7 +1381,12 @@ export function MapWorkspacePanel({
       }
 
       if (gmTool === 'add_pin') {
-        setNewPinCoords({ xPct: pt.xPct, yPct: pt.yPct });
+        setNewPinCoords({
+          xPct: pt.xPct,
+          yPct: pt.yPct,
+          pxX: pt.pxX,
+          pxY: pt.pxY,
+        });
         setPinTitle('');
         setPinDesc('');
         setPinType(currentMap.mapType === 'macro' ? 'portal' : 'location');
@@ -1273,7 +1479,22 @@ export function MapWorkspacePanel({
       return;
     }
 
-    // Hover highlight on walls/doors when Eraser (`Borracha`) is active
+    // Live 1px-precise cursor anchor preview for walls, passable fences, doors, windows, pins, lights & macro fog!
+    if (
+      isEditMode &&
+      currentMap &&
+      (isSegmentDrawTool(gmTool) ||
+        gmTool === 'add_pin' ||
+        gmTool === 'add_light' ||
+        gmTool === 'macro_reveal')
+    ) {
+      const nextAnchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
+      setHoverAnchor(nextAnchor);
+    } else if (hoverAnchor) {
+      setHoverAnchor(null);
+    }
+
+    // Hover highlight on walls/doors/windows when Eraser (`Borracha`) is active
     if (isEditMode && gmTool === 'erase_cell' && currentMap?.mapType === 'tactical') {
       const pt = clientPointToWorld(e.clientX, e.clientY);
       if (pt) {
@@ -1774,13 +1995,17 @@ export function MapWorkspacePanel({
             role="toolbar"
             {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
             aria-label="Ferramentas de preparação e edição do mapa"
+            aria-controls={`${uidPrefix}-map-viewport`}
             className="rpg-toolbar"
           >
             <div role="group" aria-label="Ferramentas de desenho e calibração">
               <button
                 type="button"
                 aria-pressed={gmTool === 'select'}
-                onClick={() => setGmTool('select')}
+                onClick={() => {
+                  setWallAnchor(null);
+                  setGmTool('select');
+                }}
                 className="rpg-tool-btn"
                 title="Selecionar e testar tokens"
               >
@@ -1793,7 +2018,10 @@ export function MapWorkspacePanel({
                   <button
                     type="button"
                     aria-pressed={gmTool === 'calibrate'}
-                    onClick={() => setGmTool((t) => (t === 'calibrate' ? 'select' : 'calibrate'))}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool((t) => (t === 'calibrate' ? 'select' : 'calibrate'));
+                    }}
                     className="rpg-tool-btn"
                     title="Calibrar tamanho e alinhamento X/Y do grid"
                   >
@@ -1804,9 +2032,12 @@ export function MapWorkspacePanel({
                   <button
                     type="button"
                     aria-pressed={gmTool === 'paint_block'}
-                    onClick={() => setGmTool('paint_block')}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('paint_block');
+                    }}
                     className="rpg-tool-btn"
-                    title="Pintar quadrantes bloqueados (paredes de castelo)"
+                    title="Pintar quadrantes inteiros bloqueados"
                   >
                     <Paintbrush size={13} aria-hidden="true" />
                     <span>Pincel Bloqueio</span>
@@ -1815,7 +2046,10 @@ export function MapWorkspacePanel({
                   <button
                     type="button"
                     aria-pressed={gmTool === 'paint_env'}
-                    onClick={() => setGmTool('paint_env')}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('paint_env');
+                    }}
                     className="rpg-tool-btn"
                     title="Pintar zona ambiental nas células"
                   >
@@ -1826,9 +2060,12 @@ export function MapWorkspacePanel({
                   <button
                     type="button"
                     aria-pressed={gmTool === 'erase_cell'}
-                    onClick={() => setGmTool('erase_cell')}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('erase_cell');
+                    }}
                     className="rpg-tool-btn"
-                    title="Apagar células bloqueadas ou ambientais"
+                    title="Apagar células bloqueadas, paredes, cercas, portas ou janelas"
                   >
                     <Eraser size={13} aria-hidden="true" />
                     <span>Borracha</span>
@@ -1842,9 +2079,24 @@ export function MapWorkspacePanel({
                       setGmTool('draw_wall');
                     }}
                     className="rpg-tool-btn"
-                    title="Desenhar parede fina entre dois pontos"
+                    title="Desenhar parede bloqueante (bloqueia movimento e visão/luz — precisão pixel a pixel)"
                   >
-                    <span>Parede Fina</span>
+                    <WallSolidGlyph />
+                    <span>Parede Bloqueante</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'draw_passable_wall'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('draw_passable_wall');
+                    }}
+                    className="rpg-tool-btn"
+                    title="Desenhar parede atravessável (ex: cerca ou mureta que um jogador pode pular)"
+                  >
+                    <FencePassableGlyph />
+                    <span>Parede Atravessável</span>
                   </button>
 
                   <button
@@ -1855,7 +2107,7 @@ export function MapWorkspacePanel({
                       setGmTool('draw_door');
                     }}
                     className="rpg-tool-btn"
-                    title="Desenhar porta interativa entre dois pontos"
+                    title="Adicionar porta interativa (recorta automaticamente a parede se aplicada sobre ela)"
                   >
                     <DoorClosed size={13} aria-hidden="true" />
                     <span>Porta</span>
@@ -1863,10 +2115,27 @@ export function MapWorkspacePanel({
 
                   <button
                     type="button"
-                    aria-pressed={gmTool === 'add_light'}
-                    onClick={() => setGmTool('add_light')}
+                    aria-pressed={gmTool === 'draw_window'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('draw_window');
+                    }}
                     className="rpg-tool-btn"
-                    title="Posicionar braseiro ou luz fixa"
+                    title="Adicionar janela (permite luz e visão através da parede; recorta parede existente automaticamente)"
+                  >
+                    <WindowPaneGlyph />
+                    <span>Janela</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={gmTool === 'add_light'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setGmTool('add_light');
+                    }}
+                    className="rpg-tool-btn"
+                    title="Posicionar braseiro ou luz fixa em qualquer píxel"
                   >
                     <Flame size={13} aria-hidden="true" />
                     <span>Luz Fixa</span>
@@ -1878,7 +2147,10 @@ export function MapWorkspacePanel({
                 <button
                   type="button"
                   aria-pressed={gmTool === 'macro_reveal'}
-                  onClick={() => setGmTool('macro_reveal')}
+                  onClick={() => {
+                    setWallAnchor(null);
+                    setGmTool('macro_reveal');
+                  }}
                   className="rpg-tool-btn"
                   title="Revelar região do Mapa Macro por jogador"
                 >
@@ -1890,9 +2162,12 @@ export function MapWorkspacePanel({
               <button
                 type="button"
                 aria-pressed={gmTool === 'add_pin'}
-                onClick={() => setGmTool('add_pin')}
+                onClick={() => {
+                  setWallAnchor(null);
+                  setGmTool('add_pin');
+                }}
                 className="rpg-tool-btn"
-                title="Posicionar marcador ou portal"
+                title="Posicionar marcador ou portal com fixação por píxel"
               >
                 <MapPin size={13} aria-hidden="true" />
                 <span>Novo Pino</span>
@@ -1986,14 +2261,44 @@ export function MapWorkspacePanel({
               </label>
             )}
 
-            {currentMap.mapType === 'tactical' &&
-              (gmTool === 'draw_wall' || gmTool === 'draw_door') && (
-                <span className="font-semibold" style={{ color: 'var(--fg-primary)' }}>
+            {currentMap.mapType === 'tactical' && isSegmentDrawTool(gmTool) && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold font-mono-tabular" style={{ color: 'var(--fg-primary)' }}>
                   {wallAnchor
-                    ? `Ponto inicial (${wallAnchor.x}, ${wallAnchor.y}) — clique no ponto final!`
-                    : 'Clique em uma interseção do grid para iniciar a parede/porta.'}
+                    ? (() => {
+                        const dxPx = (hoverAnchor?.pxX ?? wallAnchor.pxX) - wallAnchor.pxX;
+                        const dyPx = (hoverAnchor?.pxY ?? wallAnchor.pxY) - wallAnchor.pxY;
+                        const lenPx = Math.round(Math.hypot(dxPx, dyPx));
+                        const angleDeg =
+                          lenPx > 0
+                            ? Math.round(((Math.atan2(-dyPx, dxPx) * 180) / Math.PI + 360) % 360)
+                            : 0;
+                        const lenMeters = (
+                          (Math.hypot(dxPx, dyPx) / effectiveSizePx) *
+                          currentMap.metersPerCell
+                        ).toFixed(2);
+                        return `1º Ponto (${Math.round(wallAnchor.pxX)}, ${Math.round(wallAnchor.pxY)})px → ${lenPx}px • ${angleDeg}° (${lenMeters}m) — clique p/ concluir (Shift trava 15°)`;
+                      })()
+                    : `Fixação 1px livre${hoverAnchor ? ` (${Math.round(hoverAnchor.pxX)}, ${Math.round(hoverAnchor.pxY)})px` : ''}${hoverAnchor?.snappedToWall ? ' • Na parede (Alt p/ livre)' : ''} — clique p/ iniciar`}
                 </span>
-              )}
+                {wallAnchor && (
+                  <button
+                    type="button"
+                    onClick={() => setWallAnchor(null)}
+                    className="px-2 py-0.5 rounded-lg border font-semibold cursor-pointer"
+                    style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-elevated)' }}
+                  >
+                    Cancelar (Esc)
+                  </button>
+                )}
+              </div>
+            )}
+
+            {gmTool === 'add_pin' && hoverAnchor && (
+              <span className="font-semibold font-mono-tabular" style={{ color: 'var(--fg-primary)' }}>
+                📍 Prévia do Pino em ({Math.round(hoverAnchor.pxX)}, {Math.round(hoverAnchor.pxY)})px — clique para posicionar.
+              </span>
+            )}
 
             {currentMap.mapType === 'macro' && (
               <div className="flex flex-wrap items-center gap-2">
@@ -2118,6 +2423,7 @@ export function MapWorkspacePanel({
         </div>
       ) : (
         <div
+          id={`${uidPrefix}-map-viewport`}
           ref={viewportRef}
           role="region"
           aria-label={`Superfície interativa do mapa ${currentMap.name}`}
@@ -2125,6 +2431,17 @@ export function MapWorkspacePanel({
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
           onPointerUp={handleViewportPointerUp}
+          onPointerLeave={() => {
+            setHoverAnchor(null);
+            setHoveredEraseWallId(null);
+          }}
+          onContextMenu={(e) => {
+            if (wallAnchor) {
+              e.preventDefault();
+              setWallAnchor(null);
+              setSrStatusMessage('Ponto inicial cancelado.');
+            }
+          }}
           className="relative rounded-2xl border overflow-hidden select-none flex-1"
           style={{
             height: isFullscreen ? '100%' : 'clamp(380px, 62dvh, 760px)',
@@ -2273,55 +2590,124 @@ export function MapWorkspacePanel({
                       />
                     ))}
 
-                  {/* Thin Walls & Doors */}
-                  {mapWalls.map((w) => {
+                  {/* Thin Walls (Blocking & Passable Fences), Doors & Windows */}
+                  {mapWalls.map((w: MapWallRecord) => {
+                    const kind: MapWallKind =
+                      w.wallKind ?? (w.isDoor ? 'door' : 'wall');
+                    const x1Px = effectiveOffX + w.x1 * effectiveSizePx;
+                    const y1Px = effectiveOffY + w.y1 * effectiveSizePx;
+                    const x2Px = effectiveOffX + w.x2 * effectiveSizePx;
+                    const y2Px = effectiveOffY + w.y2 * effectiveSizePx;
+
                     const isMarkedForErase =
                       isEditMode &&
                       gmTool === 'erase_cell' &&
                       (hoveredEraseWallId === w.id || erasedWallIdsDraft.includes(w.id));
+                    const eraseOpacity = erasedWallIdsDraft.includes(w.id) ? 0.35 : 1;
 
-                    if (!w.isDoor && !isEditMode) {
+                    if (isMarkedForErase) {
                       return (
                         <line
                           key={w.id}
-                          x1={effectiveOffX + w.x1 * effectiveSizePx}
-                          y1={effectiveOffY + w.y1 * effectiveSizePx}
-                          x2={effectiveOffX + w.x2 * effectiveSizePx}
-                          y2={effectiveOffY + w.y2 * effectiveSizePx}
-                          stroke="rgba(203, 213, 225, 0.45)"
-                          strokeWidth={Math.max(3, 3.5 / Math.min(1, zoom))}
+                          x1={x1Px}
+                          y1={y1Px}
+                          x2={x2Px}
+                          y2={y2Px}
+                          stroke="#ef4444"
+                          strokeOpacity={eraseOpacity}
+                          strokeWidth={Math.max(7, 8 / Math.min(1, zoom))}
+                          strokeDasharray="6 4"
                           strokeLinecap="round"
                         />
                       );
                     }
+
+                    if (kind === 'window') {
+                      return (
+                        <g key={w.id} opacity={eraseOpacity}>
+                          <line
+                            x1={x1Px}
+                            y1={y1Px}
+                            x2={x2Px}
+                            y2={y2Px}
+                            stroke="rgba(15, 23, 42, 0.9)"
+                            strokeWidth={Math.max(5.5, 6.5 / Math.min(1, zoom))}
+                            strokeLinecap="round"
+                          />
+                          <line
+                            x1={x1Px}
+                            y1={y1Px}
+                            x2={x2Px}
+                            y2={y2Px}
+                            stroke={w.isOpen ? '#2dd4bf' : '#38bdf8'}
+                            strokeOpacity={isEditMode ? 1 : 0.78}
+                            strokeWidth={Math.max(3, 3.6 / Math.min(1, zoom))}
+                            strokeDasharray={w.isOpen ? '7 5' : undefined}
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      );
+                    }
+
+                    if (kind === 'passable_wall') {
+                      return (
+                        <g key={w.id} opacity={eraseOpacity}>
+                          {isEditMode && (
+                            <line
+                              x1={x1Px}
+                              y1={y1Px}
+                              x2={x2Px}
+                              y2={y2Px}
+                              stroke="rgba(15, 23, 42, 0.78)"
+                              strokeWidth={Math.max(5.5, 6.5 / Math.min(1, zoom))}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          <line
+                            x1={x1Px}
+                            y1={y1Px}
+                            x2={x2Px}
+                            y2={y2Px}
+                            stroke={isEditMode ? '#a3e635' : 'rgba(163, 230, 53, 0.52)'}
+                            strokeWidth={Math.max(3.2, 4 / Math.min(1, zoom))}
+                            strokeDasharray="6 5"
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      );
+                    }
+
+                    if (kind === 'door') {
+                      return (
+                        <line
+                          key={w.id}
+                          x1={x1Px}
+                          y1={y1Px}
+                          x2={x2Px}
+                          y2={y2Px}
+                          stroke={w.isOpen ? '#34d399' : '#f59e0b'}
+                          strokeOpacity={eraseOpacity}
+                          strokeWidth={Math.max(4, 5 / Math.min(1, zoom))}
+                          strokeDasharray={w.isOpen ? '8 6' : undefined}
+                          strokeLinecap="round"
+                        />
+                      );
+                    }
+
+                    // Blocking solid wall (`kind === 'wall'`)
                     return (
                       <line
                         key={w.id}
-                        x1={effectiveOffX + w.x1 * effectiveSizePx}
-                        y1={effectiveOffY + w.y1 * effectiveSizePx}
-                        x2={effectiveOffX + w.x2 * effectiveSizePx}
-                        y2={effectiveOffY + w.y2 * effectiveSizePx}
-                        stroke={
-                          isMarkedForErase
-                            ? '#ef4444'
-                            : w.isDoor
-                              ? w.isOpen
-                                ? '#34d399'
-                                : '#f59e0b'
-                              : '#f87171'
-                        }
-                        strokeOpacity={erasedWallIdsDraft.includes(w.id) ? 0.35 : 1}
+                        x1={x1Px}
+                        y1={y1Px}
+                        x2={x2Px}
+                        y2={y2Px}
+                        stroke={isEditMode ? '#f87171' : 'rgba(203, 213, 225, 0.45)'}
+                        strokeOpacity={eraseOpacity}
                         strokeWidth={
-                          isMarkedForErase
-                            ? Math.max(7, 8 / Math.min(1, zoom))
-                            : Math.max(4, 5 / Math.min(1, zoom))
-                        }
-                        strokeDasharray={
-                          isMarkedForErase
-                            ? '6 4'
-                            : w.isDoor && w.isOpen
-                              ? '8 6'
-                              : undefined
+                          isEditMode
+                            ? Math.max(4, 5 / Math.min(1, zoom))
+                            : Math.max(3, 3.5 / Math.min(1, zoom))
                         }
                         strokeLinecap="round"
                       />
@@ -2329,47 +2715,58 @@ export function MapWorkspacePanel({
                   })}
                 </svg>
 
-                {/* Interactive Door Buttons (1-Click Open/Close, or 1-Click Delete when Eraser is selected!) */}
+                {/* Interactive Door & Window Buttons (1-Click Open/Close, or 1-Click Delete when Eraser is selected!) */}
                 {isGm &&
                   mapWalls
-                    .filter((w) => w.isDoor)
-                    .map((door) => {
-                      const midX = effectiveOffX + ((door.x1 + door.x2) / 2) * effectiveSizePx;
-                      const midY = effectiveOffY + ((door.y1 + door.y2) / 2) * effectiveSizePx;
+                    .filter(
+                      (w) => w.isDoor || w.wallKind === 'door' || w.wallKind === 'window'
+                    )
+                    .map((opening) => {
+                      const isWindow = opening.wallKind === 'window' && !opening.isDoor;
+                      const midX =
+                        effectiveOffX + ((opening.x1 + opening.x2) / 2) * effectiveSizePx;
+                      const midY =
+                        effectiveOffY + ((opening.y1 + opening.y2) / 2) * effectiveSizePx;
                       const isEraserActive = isEditMode && gmTool === 'erase_cell';
+                      const noun = isWindow ? 'janela' : 'porta';
+
                       return (
                         <button
-                          key={`door-btn-${door.id}`}
+                          key={`open-btn-${opening.id}`}
                           type="button"
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             if (isEraserActive) {
-                              void apiFetch(`/api/walls/${door.id}`, {
+                              void apiFetch(`/api/walls/${opening.id}`, {
                                 method: 'DELETE',
                               }).then(() => onRefresh());
                               return;
                             }
-                            void apiFetch(`/api/walls/${door.id}`, {
+                            void apiFetch(`/api/walls/${opening.id}`, {
                               method: 'PATCH',
-                              json: { isOpen: !door.isOpen },
+                              json: { isOpen: !opening.isOpen },
                             }).then(() => onRefresh());
                           }}
                           aria-label={
                             isEraserActive
-                              ? 'Apagar porta'
-                              : door.isOpen
-                                ? 'Fechar porta'
-                                : 'Abrir porta'
+                              ? `Apagar ${noun}`
+                              : opening.isOpen
+                                ? `Fechar ${noun}`
+                                : `Abrir ${noun}`
                           }
                           title={
                             isEraserActive
-                              ? 'Clique para apagar esta porta'
-                              : door.isOpen
-                                ? 'Porta aberta (clique para fechar)'
-                                : 'Porta fechada (clique para abrir)'
+                              ? `Clique para apagar esta ${noun}`
+                              : isWindow
+                                ? opening.isOpen
+                                  ? 'Janela aberta (luz/visão e passagem livres — clique p/ fechar)'
+                                  : 'Janela fechada (luz/visão passam, bloqueia movimento — clique p/ abrir passagem)'
+                                : opening.isOpen
+                                  ? 'Porta aberta (clique para fechar)'
+                                  : 'Porta fechada (clique para abrir)'
                           }
-                          className="rounded-full border flex items-center justify-center cursor-pointer shadow-lg"
+                          className={`${isWindow ? 'rounded-lg' : 'rounded-full'} border flex items-center justify-center cursor-pointer shadow-lg`}
                           style={{
                             position: 'absolute',
                             left: `${midX - 15}px`,
@@ -2380,24 +2777,36 @@ export function MapWorkspacePanel({
                             zIndex: 30,
                             background: isEraserActive
                               ? '#7f1d1d'
-                              : door.isOpen
-                                ? '#065f46'
-                                : 'var(--bg-surface)',
+                              : isWindow
+                                ? opening.isOpen
+                                  ? '#115e59'
+                                  : '#0c4a6e'
+                                : opening.isOpen
+                                  ? '#065f46'
+                                  : 'var(--bg-surface)',
                             borderColor: isEraserActive
                               ? '#f87171'
-                              : door.isOpen
-                                ? '#34d399'
-                                : 'var(--accent-amber)',
+                              : isWindow
+                                ? opening.isOpen
+                                  ? '#2dd4bf'
+                                  : '#38bdf8'
+                                : opening.isOpen
+                                  ? '#34d399'
+                                  : 'var(--accent-amber)',
                             color: isEraserActive
                               ? '#fecaca'
-                              : door.isOpen
-                                ? '#ecfdf5'
-                                : 'var(--accent-amber)',
+                              : isWindow
+                                ? '#e0f2fe'
+                                : opening.isOpen
+                                  ? '#ecfdf5'
+                                  : 'var(--accent-amber)',
                           }}
                         >
                           {isEraserActive ? (
                             <Trash2 size={13} aria-hidden="true" />
-                          ) : door.isOpen ? (
+                          ) : isWindow ? (
+                            <WindowPaneGlyph isOpen={opening.isOpen} />
+                          ) : opening.isOpen ? (
                             <DoorOpen size={14} aria-hidden="true" />
                           ) : (
                             <DoorClosed size={14} aria-hidden="true" />
@@ -2657,6 +3066,308 @@ export function MapWorkspacePanel({
 
             {/* CLEAN THEMED PINS (Icon Only -> Text on Hover / Focus / Click!) */}
             {visiblePinsOnMap.map(renderPinMarker)}
+
+            {/* ==============================================================
+                LIVE CREATION PREVIEWS (1px-Anchored Walls, Fences, Doors, Windows, Lights, Macro Fog & Pins!)
+                Rendered at zIndex 36 so previews stay 100% visible even in dark dungeons!
+               ============================================================== */}
+            {isEditMode && (hoverAnchor || wallAnchor || newPinCoords) && (
+              <>
+                {/* 1. SVG Geometry Preview Layer (Walls, Passable Walls, Doors, Windows, Lights & Macro Fog) */}
+                <svg
+                  width={currentMap.widthPx}
+                  height={currentMap.heightPx}
+                  aria-hidden="true"
+                  style={{ position: 'absolute', inset: 0, zIndex: 36, pointerEvents: 'none' }}
+                >
+                  {/* Segment Tools Live Preview (`draw_wall`, `draw_passable_wall`, `draw_door`, `draw_window`) */}
+                  {currentMap.mapType === 'tactical' &&
+                    isSegmentDrawTool(gmTool) &&
+                    (() => {
+                      const previewColor =
+                        gmTool === 'draw_passable_wall'
+                          ? '#a3e635'
+                          : gmTool === 'draw_door'
+                            ? '#f59e0b'
+                            : gmTool === 'draw_window'
+                              ? '#38bdf8'
+                              : '#f87171';
+                      const anchorR = Math.max(4.5, 5.5 / Math.min(1, zoom));
+                      const crossSpan = Math.max(9, 11 / Math.min(1, zoom));
+
+                      if (!wallAnchor && hoverAnchor) {
+                        return (
+                          <g>
+                            <line
+                              x1={hoverAnchor.pxX - crossSpan}
+                              y1={hoverAnchor.pxY}
+                              x2={hoverAnchor.pxX + crossSpan}
+                              y2={hoverAnchor.pxY}
+                              stroke={previewColor}
+                              strokeWidth={Math.max(1.5, 1.8 / Math.min(1, zoom))}
+                            />
+                            <line
+                              x1={hoverAnchor.pxX}
+                              y1={hoverAnchor.pxY - crossSpan}
+                              x2={hoverAnchor.pxX}
+                              y2={hoverAnchor.pxY + crossSpan}
+                              stroke={previewColor}
+                              strokeWidth={Math.max(1.5, 1.8 / Math.min(1, zoom))}
+                            />
+                            <circle
+                              cx={hoverAnchor.pxX}
+                              cy={hoverAnchor.pxY}
+                              r={anchorR}
+                              fill="rgba(15, 23, 42, 0.85)"
+                              stroke={previewColor}
+                              strokeWidth={Math.max(2, 2.4 / Math.min(1, zoom))}
+                            />
+                          </g>
+                        );
+                      }
+
+                      if (wallAnchor) {
+                        const endPt = hoverAnchor ?? wallAnchor;
+                        return (
+                          <g>
+                            {/* Backing contrast glow */}
+                            <line
+                              x1={wallAnchor.pxX}
+                              y1={wallAnchor.pxY}
+                              x2={endPt.pxX}
+                              y2={endPt.pxY}
+                              stroke="rgba(15, 23, 42, 0.85)"
+                              strokeWidth={Math.max(7, 8 / Math.min(1, zoom))}
+                              strokeLinecap="round"
+                            />
+                            {/* Entity-styled live preview stroke */}
+                            <line
+                              x1={wallAnchor.pxX}
+                              y1={wallAnchor.pxY}
+                              x2={endPt.pxX}
+                              y2={endPt.pxY}
+                              stroke={previewColor}
+                              strokeWidth={Math.max(4.2, 5 / Math.min(1, zoom))}
+                              strokeDasharray={
+                                gmTool === 'draw_passable_wall'
+                                  ? '7 5'
+                                  : gmTool === 'draw_door'
+                                    ? '10 4'
+                                    : undefined
+                              }
+                              strokeLinecap="round"
+                            />
+                            {gmTool === 'draw_window' && (
+                              <line
+                                x1={wallAnchor.pxX}
+                                y1={wallAnchor.pxY}
+                                x2={endPt.pxX}
+                                y2={endPt.pxY}
+                                stroke="#e0f2fe"
+                                strokeWidth={Math.max(1.6, 2 / Math.min(1, zoom))}
+                                strokeDasharray="5 5"
+                                strokeLinecap="round"
+                              />
+                            )}
+                            {/* Start & End 1px Anchor Nodes */}
+                            <circle
+                              cx={wallAnchor.pxX}
+                              cy={wallAnchor.pxY}
+                              r={anchorR}
+                              fill="#0f172a"
+                              stroke={previewColor}
+                              strokeWidth={Math.max(2.2, 2.6 / Math.min(1, zoom))}
+                            />
+                            <circle
+                              cx={endPt.pxX}
+                              cy={endPt.pxY}
+                              r={anchorR}
+                              fill={previewColor}
+                              stroke="#0f172a"
+                              strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                            />
+                          </g>
+                        );
+                      }
+
+                      return null;
+                    })()}
+
+                  {/* Fixed Light Live Radius Preview (`add_light`) */}
+                  {currentMap.mapType === 'tactical' &&
+                    gmTool === 'add_light' &&
+                    hoverAnchor && (
+                      <g>
+                        <circle
+                          cx={hoverAnchor.pxX}
+                          cy={hoverAnchor.pxY}
+                          r={6 * effectiveSizePx}
+                          fill="rgba(251, 191, 36, 0.06)"
+                          stroke="rgba(251, 191, 36, 0.45)"
+                          strokeDasharray="8 6"
+                          strokeWidth={Math.max(1.5, 2 / Math.min(1, zoom))}
+                        />
+                        <circle
+                          cx={hoverAnchor.pxX}
+                          cy={hoverAnchor.pxY}
+                          r={4 * effectiveSizePx}
+                          fill="rgba(251, 191, 36, 0.12)"
+                          stroke="rgba(251, 191, 36, 0.85)"
+                          strokeDasharray="5 4"
+                          strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                        />
+                        <circle
+                          cx={hoverAnchor.pxX}
+                          cy={hoverAnchor.pxY}
+                          r={Math.max(5, 6 / Math.min(1, zoom))}
+                          fill="#fbbf24"
+                          stroke="#0f172a"
+                          strokeWidth={2}
+                        />
+                      </g>
+                    )}
+
+                  {/* Macro Fog Reveal Circle Live Preview (`macro_reveal`) */}
+                  {currentMap.mapType === 'macro' &&
+                    gmTool === 'macro_reveal' &&
+                    hoverAnchor && (
+                      <circle
+                        cx={`${hoverAnchor.xPct}%`}
+                        cy={`${hoverAnchor.yPct}%`}
+                        r={`${macroRevealRadius}%`}
+                        fill="rgba(245, 158, 11, 0.14)"
+                        stroke="#fbbf24"
+                        strokeDasharray="8 5"
+                        strokeWidth={Math.max(2, 2.5 / Math.min(1, zoom))}
+                      />
+                    )}
+                </svg>
+
+                {/* 2. Live Door / Window Badge & Pixel/Angle Readout Pill During Segment Creation */}
+                {currentMap.mapType === 'tactical' &&
+                  isSegmentDrawTool(gmTool) &&
+                  (hoverAnchor || wallAnchor) &&
+                  (() => {
+                    const endPt = hoverAnchor ?? wallAnchor!;
+                    const midX = wallAnchor ? (wallAnchor.pxX + endPt.pxX) / 2 : endPt.pxX;
+                    const midY = wallAnchor ? (wallAnchor.pxY + endPt.pxY) / 2 : endPt.pxY;
+                    const dxPx = wallAnchor ? endPt.pxX - wallAnchor.pxX : 0;
+                    const dyPx = wallAnchor ? endPt.pxY - wallAnchor.pxY : 0;
+                    const lenPx = Math.round(Math.hypot(dxPx, dyPx));
+                    const angleDeg =
+                      lenPx > 0
+                        ? Math.round(((Math.atan2(-dyPx, dxPx) * 180) / Math.PI + 360) % 360)
+                        : 0;
+                    const lenMeters = (
+                      (Math.hypot(dxPx, dyPx) / effectiveSizePx) *
+                      currentMap.metersPerCell
+                    ).toFixed(2);
+
+                    return (
+                      <>
+                        {/* Center Door / Window Badge Preview while stretching between Point 1 and Point 2 */}
+                        {wallAnchor &&
+                          lenPx >= 4 &&
+                          (gmTool === 'draw_door' || gmTool === 'draw_window') && (
+                            <div
+                              aria-hidden="true"
+                              className={`${gmTool === 'draw_window' ? 'rounded-lg' : 'rounded-full'} border flex items-center justify-center shadow-lg`}
+                              style={{
+                                position: 'absolute',
+                                left: `${midX - 14}px`,
+                                top: `${midY - 14}px`,
+                                width: '28px',
+                                height: '28px',
+                                transform: `scale(${pinInvScale})`,
+                                zIndex: 37,
+                                pointerEvents: 'none',
+                                opacity: 0.9,
+                                background:
+                                  gmTool === 'draw_window' ? '#0c4a6e' : 'var(--bg-surface)',
+                                borderColor:
+                                  gmTool === 'draw_window' ? '#38bdf8' : 'var(--accent-amber)',
+                                color:
+                                  gmTool === 'draw_window' ? '#e0f2fe' : 'var(--accent-amber)',
+                              }}
+                            >
+                              {gmTool === 'draw_window' ? (
+                                <WindowPaneGlyph />
+                              ) : (
+                                <DoorClosed size={13} aria-hidden="true" />
+                              )}
+                            </div>
+                          )}
+
+                        {/* Crisp Floating Pixel & Angle Readout Badge */}
+                        <div
+                          aria-hidden="true"
+                          className="px-2 py-0.5 rounded-md border font-mono-tabular font-bold text-[10px] whitespace-nowrap shadow-lg"
+                          style={{
+                            position: 'absolute',
+                            left: `${endPt.pxX}px`,
+                            top: `${endPt.pxY}px`,
+                            transform: `translate(-50%, calc(-100% - 14px)) scale(${pinInvScale})`,
+                            transformOrigin: '50% 100%',
+                            zIndex: 38,
+                            pointerEvents: 'none',
+                            background: 'rgba(15, 23, 42, 0.92)',
+                            borderColor: endPt.snappedToWall ? '#38bdf8' : 'var(--accent-amber)',
+                            color: '#f8fafc',
+                          }}
+                        >
+                          {wallAnchor
+                            ? `${lenPx}px • ${angleDeg}° (${lenMeters}m)`
+                            : `(${Math.round(endPt.pxX)}, ${Math.round(endPt.pxY)})px${endPt.snappedToWall ? ' • Na parede' : ''}`}
+                        </div>
+                      </>
+                    );
+                  })()}
+
+                {/* 3. Live Ghost Pin Preview (Hovering before click AND while filling out New Pin dialog!) */}
+                {(gmTool === 'add_pin' || Boolean(newPinCoords)) &&
+                  (() => {
+                    const pt = newPinCoords ?? hoverAnchor;
+                    if (!pt) return null;
+                    const previewPinType = newPinCoords
+                      ? pinType
+                      : currentMap.mapType === 'macro'
+                        ? 'portal'
+                        : 'location';
+                    const previewLabel = newPinCoords
+                      ? pinTitle.trim() || 'Novo Pino'
+                      : `Novo Pino • (${Math.round(pt.pxX)}, ${Math.round(pt.pxY)})px`;
+
+                    return (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: 'absolute',
+                          left: `${pt.pxX}px`,
+                          top: `${pt.pxY}px`,
+                          transform: `translate(-50%, -100%) scale(${pinInvScale})`,
+                          transformOrigin: '50% 100%',
+                          zIndex: 39,
+                          pointerEvents: 'none',
+                          opacity: 0.9,
+                        }}
+                      >
+                        <div className="rpg-map-pin-card text-[11px] font-bold whitespace-nowrap px-2.5 py-1">
+                          {previewLabel}
+                        </div>
+                        <div
+                          className="rpg-map-pin-btn"
+                          style={{
+                            borderStyle: 'dashed',
+                            boxShadow: '0 0 18px rgba(245, 158, 11, 0.65)',
+                          }}
+                        >
+                          {renderPinGlyph(previewPinType)}
+                        </div>
+                      </div>
+                    );
+                  })()}
+              </>
+            )}
           </div>
 
           {/* ================================================================
