@@ -655,5 +655,48 @@ describe('Stage 3 End-to-End Invariants (Macro Fog, Grid Calibration, Blocked/En
       { token: gmToken }
     );
     expect(s3AfterWallErase.data.wallsByMap[tacMapId]?.length).toBe(0);
+
+    // 9. Chosen-Square Token Placement Validation (Blocks Player Spawn on Wall, Allows GM Reposition Anywhere)
+    const newHeroId = (
+      await callApi<{ id: string }>(`/api/adventures/${adventureId}/creatures`, {
+        method: 'POST',
+        token: lucasToken,
+        json: { kind: 'pc', name: 'Gimli' },
+      })
+    ).data.id;
+
+    // Player tries to spawn Gimli onto blocked castle wall cell `(4, 2)` -> rejected with 409!
+    const spawnBlocked = await callApi(`/api/maps/${tacMapId}/tokens`, {
+      method: 'POST',
+      token: lucasToken,
+      json: { creatureId: newHeroId, xCell: 4, yCell: 2 },
+    });
+    expect(spawnBlocked.status).toBe(409);
+
+    // Player clicks open courtyard square `(9, 6)` -> placed at exact chosen square `(9, 6)`!
+    const spawnChosen = await callApi<{ id: string }>(`/api/maps/${tacMapId}/tokens`, {
+      method: 'POST',
+      token: lucasToken,
+      json: { creatureId: newHeroId, xCell: 9, yCell: 6 },
+    });
+    expect(spawnChosen.status).toBe(200);
+
+    // GM can reposition Gimli to `(11, 7)` at any time!
+    const gmReposition = await callApi<{ id: string }>(`/api/maps/${tacMapId}/tokens`, {
+      method: 'POST',
+      token: gmToken,
+      json: { creatureId: newHeroId, xCell: 11, yCell: 7 },
+    });
+    expect(gmReposition.status).toBe(200);
+
+    const s3AfterPlace = await callApi<Stage3SupplementPayload>(
+      `/api/adventures/${adventureId}/stage3`,
+      { token: lucasToken }
+    );
+    const gimliTok = s3AfterPlace.data.tokensByMap[tacMapId]?.find(
+      (t) => t.creatureId === newHeroId
+    );
+    expect(gimliTok?.xCell).toBe(11);
+    expect(gimliTok?.yCell).toBe(7);
   });
 });

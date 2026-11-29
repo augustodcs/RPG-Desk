@@ -8,9 +8,11 @@ import { z } from 'zod';
 import { rollUniformDie } from '../../shared/engine/dice.js';
 import {
   computeVisibilityGrid,
+  getOccupiedGridCells,
   isMacroPointRevealed,
   isTokenCurrentlyVisible,
   sizeCategoryToFootprint,
+  tokensCollide,
   validateTacticalMove,
   type MinimalCellOverride,
   type MinimalTokenPlacement,
@@ -1685,12 +1687,60 @@ export function registerMapsAndCombatRoutes(
     const footprint =
       d.sizeFootprint ??
       sizeCategoryToFootprint(String(creature.size_category) as CreatureSizeCategory);
-    const snappedX = footprint < 1 ? Math.floor(d.xCell * 2) / 2 : Math.round(d.xCell);
-    const snappedY = footprint < 1 ? Math.floor(d.yCell * 2) / 2 : Math.round(d.yCell);
+    const gridCols = Math.max(1, Number(mapRow.grid_cols ?? 24));
+    const gridRows = Math.max(1, Number(mapRow.grid_rows ?? 16));
+    const maxSpan = footprint < 1 ? 0.5 : Math.max(1, Math.round(footprint));
+
+    const rawSnapX = footprint < 1 ? Math.floor(d.xCell * 2) / 2 : Math.round(d.xCell);
+    const rawSnapY = footprint < 1 ? Math.floor(d.yCell * 2) / 2 : Math.round(d.yCell);
+    const snappedX = Math.max(0, Math.min(gridCols - maxSpan, rawSnapX));
+    const snappedY = Math.max(0, Math.min(gridRows - maxSpan, rawSnapY));
 
     const existing = db.sqlite
       .prepare('SELECT id FROM map_tokens WHERE map_id = ? AND creature_id = ?')
       .get(mapId, d.creatureId) as { id: string } | undefined;
+
+    if (!isGm) {
+      if (existing) {
+        return reply.code(409).send({
+          error:
+            'Seu token já está no mapa. Selecione-o e arraste (ou clique em uma célula verde) para mover.',
+        });
+      }
+
+      const targetCells = getOccupiedGridCells(snappedX, snappedY, footprint);
+      for (const tc of targetCells) {
+        const blocked = db.sqlite
+          .prepare(
+            'SELECT 1 FROM map_cell_overrides WHERE map_id = ? AND cell_x = ? AND cell_y = ? AND is_blocked = 1'
+          )
+          .get(mapId, tc.cellX, tc.cellY);
+        if (blocked) {
+          return reply.code(409).send({
+            error:
+              'Este quadrante está bloqueado por parede ou obstáculo. Clique em um quadrante livre para posicionar seu token.',
+          });
+        }
+      }
+
+      if (String(mapRow.occupation_mode) === 'blocked') {
+        const otherRows = db.sqlite
+          .prepare('SELECT id, x_cell, y_cell, size_footprint, mounted_on_token_id FROM map_tokens WHERE map_id = ? AND is_hidden = 0')
+          .all(mapId) as Array<Record<string, unknown>>;
+        const others: MinimalTokenPlacement[] = otherRows.map((r) => ({
+          id: String(r.id),
+          xCell: Number(r.x_cell),
+          yCell: Number(r.y_cell),
+          sizeFootprint: Number(r.size_footprint),
+          mountedOnTokenId: r.mounted_on_token_id ? String(r.mounted_on_token_id) : null,
+        }));
+        if (tokensCollide('__new__', null, snappedX, snappedY, footprint, others)) {
+          return reply.code(409).send({
+            error: 'Este quadrante já está ocupado por outro personagem.',
+          });
+        }
+      }
+    }
 
     let tokenId: string;
     if (existing) {

@@ -40,6 +40,7 @@ import {
   computeVisibilityGrid,
   isMacroPointRevealed,
   isTokenCurrentlyVisible,
+  sizeCategoryToFootprint,
   type MinimalCellOverride,
   type MinimalTokenPlacement,
   type MinimalWall,
@@ -231,6 +232,11 @@ export function MapWorkspacePanel({
   const [macroRevealRadius, setMacroRevealRadius] = useState<number>(16);
 
   const [placeCreatureId, setPlaceCreatureId] = useState<string>('');
+  const [placingCreatureId, setPlacingCreatureId] = useState<string | null>(null);
+  const [placementPreviewCell, setPlacementPreviewCell] = useState<{
+    xCell: number;
+    yCell: number;
+  } | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [srStatusMessage, setSrStatusMessage] = useState('');
 
@@ -288,6 +294,8 @@ export function MapWorkspacePanel({
     setWallAnchor(null);
     setMoveError(null);
     setPinnedOpenPinId(null);
+    setPlacingCreatureId(null);
+    setPlacementPreviewCell(null);
   }, [currentMap?.id]);
 
   // Reset edit tools safely whenever switching to Play Mode (`Modo Jogo`)
@@ -332,6 +340,11 @@ export function MapWorkspacePanel({
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        if (placingCreatureId) {
+          setPlacingCreatureId(null);
+          setPlacementPreviewCell(null);
+          return;
+        }
         if (hoveredPinId || pinnedOpenPinId) {
           setHoveredPinId(null);
           setPinnedOpenPinId(null);
@@ -348,7 +361,7 @@ export function MapWorkspacePanel({
       document.removeEventListener('fullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isFullscreen, hoveredPinId, pinnedOpenPinId, newMapOpen, newPinCoords]);
+  }, [isFullscreen, placingCreatureId, hoveredPinId, pinnedOpenPinId, newMapOpen, newPinCoords]);
 
   // NON-PASSIVE WHEEL & TOUCHPAD PINCH LISTENER: prevents browser page zoom while zooming map!
   useEffect(() => {
@@ -1042,6 +1055,47 @@ export function MapWorkspacePanel({
 
     if (e.button !== 0) return;
 
+    // INTERACTIVE TOKEN PLACEMENT / REPOSITIONING CLICK ON GRID!
+    if (placingCreatureId && currentMap.mapType === 'tactical') {
+      const placingCreature = workspace.creatures.find((c) => c.id === placingCreatureId);
+      if (placingCreature) {
+        const fp = sizeCategoryToFootprint(placingCreature.sizeCategory);
+        const span = fp < 1 ? 0.5 : Math.max(1, Math.round(fp));
+        const rawX = fp < 1 ? Math.floor(pt.rawCellX * 2) / 2 : pt.cellX;
+        const rawY = fp < 1 ? Math.floor(pt.rawCellY * 2) / 2 : pt.cellY;
+
+        if (
+          rawX >= 0 &&
+          rawX <= effectiveGridCols - span &&
+          rawY >= 0 &&
+          rawY <= effectiveGridRows - span
+        ) {
+          setMoveError(null);
+          void apiFetch<{ id: string }>(`/api/maps/${currentMap.id}/tokens`, {
+            method: 'POST',
+            json: {
+              creatureId: placingCreatureId,
+              xCell: rawX,
+              yCell: rawY,
+            },
+          })
+            .then((res) => {
+              setPlacingCreatureId(null);
+              setPlacementPreviewCell(null);
+              setSelectedTokenId(res.id);
+              setSrStatusMessage(`${placingCreature.name} posicionado em (${rawX}, ${rawY}).`);
+              return onRefresh();
+            })
+            .catch((err: unknown) => {
+              setMoveError(
+                err instanceof Error ? err.message : 'Não foi possível posicionar neste quadrante.'
+              );
+            });
+          return;
+        }
+      }
+    }
+
     // EDIT MODE ONLY TOOLS
     if (isEditMode) {
       if (
@@ -1177,6 +1231,27 @@ export function MapWorkspacePanel({
       return;
     }
 
+    if (placingCreatureId && currentMap?.mapType === 'tactical') {
+      const pt = clientPointToWorld(e.clientX, e.clientY);
+      const placingCreature = workspace.creatures.find((c) => c.id === placingCreatureId);
+      if (pt && placingCreature) {
+        const fp = sizeCategoryToFootprint(placingCreature.sizeCategory);
+        const span = fp < 1 ? 0.5 : Math.max(1, Math.round(fp));
+        const rawX = fp < 1 ? Math.floor(pt.rawCellX * 2) / 2 : pt.cellX;
+        const rawY = fp < 1 ? Math.floor(pt.rawCellY * 2) / 2 : pt.cellY;
+        if (
+          rawX >= 0 &&
+          rawX <= effectiveGridCols - span &&
+          rawY >= 0 &&
+          rawY <= effectiveGridRows - span
+        ) {
+          setPlacementPreviewCell({ xCell: rawX, yCell: rawY });
+        } else {
+          setPlacementPreviewCell(null);
+        }
+      }
+    }
+
     if (isBrushingRef.current) {
       const pt = clientPointToWorld(e.clientX, e.clientY);
       if (pt) {
@@ -1252,13 +1327,90 @@ export function MapWorkspacePanel({
   }
 
   const campaignPlayers = workspace.campaign.members.filter((m) => m.role === 'player');
-  const unplacedCreatures = workspace.creatures.filter((c) => {
-    if (c.kind === 'monster_template') return false;
-    if (!isGm && c.ownerUserId !== currentUserId && c.controllerUserId !== currentUserId) {
-      return false;
+  const placeableCreatures = useMemo(() => {
+    const placedIds = new Set(rawMapTokens.map((t) => t.creatureId));
+    return workspace.creatures
+      .filter((c) => {
+        if (c.kind === 'monster_template') return false;
+        if (isGm) return true;
+        if (c.ownerUserId !== currentUserId && c.controllerUserId !== currentUserId) {
+          return false;
+        }
+        return !placedIds.has(c.id);
+      })
+      .map((c) => ({
+        ...c,
+        alreadyOnMap: placedIds.has(c.id),
+      }))
+      .sort((a, b) => Number(a.alreadyOnMap) - Number(b.alreadyOnMap));
+  }, [workspace.creatures, rawMapTokens, isGm, currentUserId]);
+
+  const activePlacingCreature = useMemo(
+    () =>
+      placingCreatureId
+        ? (workspace.creatures.find((c) => c.id === placingCreatureId) ?? null)
+        : null,
+    [placingCreatureId, workspace.creatures]
+  );
+
+  const renderTokenPlacementControl = () => {
+    if (!currentMap || currentMap.mapType !== 'tactical' || placeableCreatures.length === 0) {
+      return null;
     }
-    return !rawMapTokens.some((t) => t.creatureId === c.id);
-  });
+    const targetId =
+      placeCreatureId && placeableCreatures.some((c) => c.id === placeCreatureId)
+        ? placeCreatureId
+        : placeableCreatures[0]!.id;
+    const isCurrentlyPlacingThis = placingCreatureId === targetId;
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          aria-label="Escolher criatura para posicionar no mapa"
+          value={targetId}
+          onChange={(e) => {
+            setPlaceCreatureId(e.target.value);
+            if (placingCreatureId) {
+              setPlacingCreatureId(e.target.value);
+            }
+          }}
+          className="px-2.5 py-1 rounded-lg border font-semibold"
+          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+        >
+          {placeableCreatures.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name} ({c.kind.toUpperCase()}
+              {c.alreadyOnMap ? ' • Reposicionar' : ''})
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          aria-pressed={isCurrentlyPlacingThis}
+          onClick={() => {
+            setMoveError(null);
+            if (isCurrentlyPlacingThis) {
+              setPlacingCreatureId(null);
+              setPlacementPreviewCell(null);
+            } else {
+              setPlacingCreatureId(targetId);
+            }
+          }}
+          className="px-3 py-1 rounded-lg font-bold cursor-pointer"
+          style={{
+            background: isCurrentlyPlacingThis ? 'var(--bg-elevated)' : 'var(--accent-amber)',
+            color: isCurrentlyPlacingThis ? 'var(--accent-amber)' : 'var(--accent-amber-fg)',
+            border: isCurrentlyPlacingThis
+              ? '1px solid var(--accent-amber)'
+              : '1px solid transparent',
+          }}
+        >
+          {isCurrentlyPlacingThis ? 'Cancelar Posicionamento' : '📍 Escolher Posição no Mapa'}
+        </button>
+      </div>
+    );
+  };
 
   // Zoom-compensated line thickness so grid stays crisp at ANY window size or fullscreen zoom!
   const gridStrokeWidth = Math.max(
@@ -1607,39 +1759,8 @@ export function MapWorkspacePanel({
             )}
           </div>
 
-          {/* Place Creature into Play */}
-          {currentMap.mapType === 'tactical' && unplacedCreatures.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Escolher criatura para posicionar no mapa"
-                value={placeCreatureId || unplacedCreatures[0]!.id}
-                onChange={(e) => setPlaceCreatureId(e.target.value)}
-                className="px-2.5 py-1 rounded-lg border"
-                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
-              >
-                {unplacedCreatures.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.kind.toUpperCase()})
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => {
-                  const cid = placeCreatureId || unplacedCreatures[0]?.id;
-                  if (!cid) return;
-                  void apiFetch(`/api/maps/${currentMap.id}/tokens`, {
-                    method: 'POST',
-                    json: { creatureId: cid, xCell: 2, yCell: 2 },
-                  }).then(() => onRefresh());
-                }}
-                className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
-                style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
-              >
-                + Posicionar Token
-              </button>
-            </div>
-          )}
+          {/* Place / Reposition Creature into Play by Clicking Target Square */}
+          {renderTokenPlacementControl()}
         </div>
       )}
 
@@ -1844,6 +1965,8 @@ export function MapWorkspacePanel({
               🛠️ <strong>Modo Edição ativo:</strong> quadrantes bloqueados em vermelho ficam visíveis apenas aqui (ocultos no Modo Jogo).
             </span>
 
+            {renderTokenPlacementControl()}
+
             {currentMap.mapType === 'tactical' && gmTool === 'paint_env' && (
               <label className="flex items-center gap-1.5">
                 <span style={{ color: 'var(--fg-muted)' }}>Estado da Zona:</span>
@@ -1927,6 +2050,33 @@ export function MapWorkspacePanel({
         </div>
       )}
 
+      {activePlacingCreature && currentMap?.mapType === 'tactical' && (
+        <div
+          className="px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 shrink-0"
+          style={{
+            background: 'var(--accent-amber-soft)',
+            borderColor: 'var(--accent-amber)',
+            color: 'var(--fg-primary)',
+          }}
+        >
+          <span>
+            📍 <strong>Posicionando {activePlacingCreature.name}:</strong> clique (ou toque) no
+            quadrante desejado do mapa para posicioná-lo lá.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPlacingCreatureId(null);
+              setPlacementPreviewCell(null);
+            }}
+            className="px-2.5 py-1 rounded-lg border font-bold cursor-pointer"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent-amber)' }}
+          >
+            Cancelar (Esc)
+          </button>
+        </div>
+      )}
+
       {moveError && (
         <div
           className="px-3 py-2 rounded-xl border font-semibold shrink-0"
@@ -1983,7 +2133,11 @@ export function MapWorkspacePanel({
             borderColor: isEditMode ? 'var(--accent-amber)' : 'var(--border-strong)',
             touchAction: 'none',
             overscrollBehavior: 'contain',
-            cursor: !isEditMode || gmTool === 'select' ? 'grab' : 'crosshair',
+            cursor: placingCreatureId
+              ? 'crosshair'
+              : !isEditMode || gmTool === 'select'
+                ? 'grab'
+                : 'crosshair',
           }}
         >
           {/* Transformed World Plane */}
@@ -2299,6 +2453,7 @@ export function MapWorkspacePanel({
                         top: `${topPx}px`,
                         width: `${pxSize}px`,
                         height: `${pxSize}px`,
+                        pointerEvents: placingCreatureId ? 'none' : undefined,
                         zIndex: tok.mountedOnTokenId ? 26 : 24,
                         opacity: tok.isHidden ? 0.55 : 1,
                         border: isSelected
@@ -2372,6 +2527,53 @@ export function MapWorkspacePanel({
                     </div>
                   );
                 })}
+
+                {/* Live Ghost Token Preview During Interactive Placement */}
+                {activePlacingCreature &&
+                  placementPreviewCell &&
+                  (() => {
+                    const fp = sizeCategoryToFootprint(activePlacingCreature.sizeCategory);
+                    const pxSize = Math.max(24, fp * effectiveSizePx - 4);
+                    const leftPx = effectiveOffX + placementPreviewCell.xCell * effectiveSizePx + 2;
+                    const topPx = effectiveOffY + placementPreviewCell.yCell * effectiveSizePx + 2;
+                    const cellBlocked = mapCellOverrides.some(
+                      (ov) =>
+                        ov.isBlocked &&
+                        ov.cellX === Math.floor(placementPreviewCell.xCell) &&
+                        ov.cellY === Math.floor(placementPreviewCell.yCell)
+                    );
+
+                    return (
+                      <div
+                        aria-hidden="true"
+                        className="rounded-full flex flex-col items-center justify-center font-bold"
+                        style={{
+                          position: 'absolute',
+                          left: `${leftPx}px`,
+                          top: `${topPx}px`,
+                          width: `${pxSize}px`,
+                          height: `${pxSize}px`,
+                          zIndex: 35,
+                          pointerEvents: 'none',
+                          opacity: 0.85,
+                          border: cellBlocked ? '3px dashed #ef4444' : '3px dashed #34d399',
+                          background: activePlacingCreature.avatarUrl
+                            ? `center / cover no-repeat url(${activePlacingCreature.avatarUrl})`
+                            : 'rgba(15, 23, 42, 0.88)',
+                          color: '#f8fafc',
+                          boxShadow: cellBlocked
+                            ? '0 0 18px rgba(239, 68, 68, 0.7)'
+                            : '0 0 18px rgba(52, 211, 153, 0.7)',
+                        }}
+                      >
+                        {!activePlacingCreature.avatarUrl && (
+                          <span style={{ fontSize: `${Math.max(11, Math.round(pxSize * 0.32))}px` }}>
+                            {activePlacingCreature.name.slice(0, 2).toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 <WebGlLightingOverlay
                   widthPx={currentMap.widthPx}
@@ -2775,6 +2977,21 @@ export function MapWorkspacePanel({
                     ))}
                 </select>
               </label>
+            )}
+
+            {isGm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPlaceCreatureId(selectedToken.creatureId);
+                  setPlacingCreatureId(selectedToken.creatureId);
+                }}
+                className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-surface)' }}
+                title="Escolher um novo quadrante no mapa para posicionar este token"
+              >
+                📍 Reposicionar
+              </button>
             )}
 
             {isGm && (
