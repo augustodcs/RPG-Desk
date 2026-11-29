@@ -1608,6 +1608,39 @@ export function registerMapsAndCombatRoutes(
     return { ok: true };
   });
 
+  app.post('/api/maps/:mapId/walls/delete-batch', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapId = String((req.params as { mapId: string }).mapId);
+    const mapRow = db.sqlite
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(mapId) as Record<string, unknown> | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(String(mapRow.adventure_id));
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre remove paredes e portas.' });
+    }
+
+    const schema = z.object({
+      wallIds: z.array(z.string().uuid()).min(1).max(500),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Lista de paredes inválida.' });
+
+    const delStmt = db.sqlite.prepare('DELETE FROM map_walls WHERE id = ? AND map_id = ?');
+    db.runTransaction(() => {
+      for (const wid of parsed.data.wallIds) {
+        delStmt.run(wid, mapId);
+      }
+    });
+
+    syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
+    emitAdventureSync(adv.id);
+    return { ok: true, deletedCount: parsed.data.wallIds.length };
+  });
+
   // ==========================================================================
   // 5. Tactical Tokens, Sizes, Coupled Mounts & Authoritative Movement
   // ==========================================================================

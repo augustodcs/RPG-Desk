@@ -115,6 +115,22 @@ function RangeSliderWithCssVars(
   );
 }
 
+function distancePointToSegment(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-8) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
 function renderPinGlyph(pinType: MapPinType) {
   switch (pinType) {
     case 'portal':
@@ -205,7 +221,10 @@ export function MapWorkspacePanel({
   const [paintedCellsDraft, setPaintedCellsDraft] = useState<
     Array<{ cellX: number; cellY: number }>
   >([]);
+  const [erasedWallIdsDraft, setErasedWallIdsDraft] = useState<string[]>([]);
+  const [hoveredEraseWallId, setHoveredEraseWallId] = useState<string | null>(null);
   const isBrushingRef = useRef(false);
+  const lastAutoFitKeyRef = useRef<string>('');
 
   const [wallAnchor, setWallAnchor] = useState<{ x: number; y: number } | null>(null);
   const [macroRevealTargetUid, setMacroRevealTargetUid] = useState<string>('all');
@@ -772,26 +791,35 @@ export function MapWorkspacePanel({
     [currentMap, pan.x, pan.y, zoom, effectiveOffX, effectiveOffY, effectiveSizePx]
   );
 
+  const currentMapId = currentMap?.id ?? null;
+  const currentMapWidth = currentMap?.widthPx ?? 0;
+  const currentMapHeight = currentMap?.heightPx ?? 0;
+
   const fitMapToViewport = useCallback(() => {
     const vp = viewportRef.current;
-    if (!vp || !currentMap) return;
+    if (!vp || !currentMapId || !currentMapWidth || !currentMapHeight) return;
     const rect = vp.getBoundingClientRect();
     if (rect.width < 80 || rect.height < 80) return;
-    const scaleX = (rect.width - 32) / currentMap.widthPx;
-    const scaleY = (rect.height - 32) / currentMap.heightPx;
+    const scaleX = (rect.width - 32) / currentMapWidth;
+    const scaleY = (rect.height - 32) / currentMapHeight;
     const nextZoom = Math.max(0.2, Math.min(1.6, Math.min(scaleX, scaleY)));
     setZoom(Number(nextZoom.toFixed(2)));
     setPan({
-      x: Math.round((rect.width - currentMap.widthPx * nextZoom) / 2),
-      y: Math.round((rect.height - currentMap.heightPx * nextZoom) / 2),
+      x: Math.round((rect.width - currentMapWidth * nextZoom) / 2),
+      y: Math.round((rect.height - currentMapHeight * nextZoom) / 2),
     });
     setSrStatusMessage('Mapa ajustado à janela.');
-  }, [currentMap]);
+  }, [currentMapId, currentMapWidth, currentMapHeight]);
 
+  // Only auto-fit when switching map, rotating dimensions, or toggling fullscreen — NEVER on edits!
   useEffect(() => {
+    if (!currentMapId || !currentMapWidth || !currentMapHeight) return;
+    const fitKey = `${currentMapId}:${currentMapWidth}x${currentMapHeight}:${isFullscreen ? 'fs' : 'win'}`;
+    if (lastAutoFitKeyRef.current === fitKey) return;
+    lastAutoFitKeyRef.current = fitKey;
     const id = requestAnimationFrame(() => fitMapToViewport());
     return () => cancelAnimationFrame(id);
-  }, [currentMap?.id, currentMap?.widthPx, currentMap?.heightPx, isFullscreen, fitMapToViewport]);
+  }, [currentMapId, currentMapWidth, currentMapHeight, isFullscreen, fitMapToViewport]);
 
   const setZoomAnchoredCenter = useCallback((nextRaw: number) => {
     const vp = viewportRef.current;
@@ -929,11 +957,24 @@ export function MapWorkspacePanel({
     }
   }
 
-  async function commitBrushCells(cells: Array<{ cellX: number; cellY: number }>) {
-    if (!currentMap || cells.length === 0) return;
-    const unique = Array.from(
+  function findWallsNearGridPoint(rawCellX: number, rawCellY: number): string[] {
+    // 14 screen-pixel hit tolerance converted into grid units so thin walls are easy to erase at any zoom
+    const tolCells = Math.max(0.28, 14 / Math.max(12, effectiveSizePx * zoom));
+    return mapWalls
+      .filter((w) => distancePointToSegment(rawCellX, rawCellY, w.x1, w.y1, w.x2, w.y2) <= tolCells)
+      .map((w) => w.id);
+  }
+
+  async function commitBrushCells(
+    cells: Array<{ cellX: number; cellY: number }>,
+    wallIdsToErase: string[] = []
+  ) {
+    if (!currentMap) return;
+    const uniqueWalls = Array.from(new Set(wallIdsToErase));
+    const uniqueCells = Array.from(
       new Map(cells.map((c) => [`${c.cellX},${c.cellY}`, c])).values()
     );
+
     const mode =
       gmTool === 'paint_block'
         ? 'block'
@@ -941,17 +982,47 @@ export function MapWorkspacePanel({
           ? 'environment'
           : 'clear';
 
-    await apiFetch(`/api/maps/${currentMap.id}/cells/batch`, {
-      method: 'POST',
-      json: {
-        cells: unique,
-        mode,
-        blocksLight: true,
-        environmentStateId: mode === 'environment' ? (brushEnvId || null) : null,
-      },
-    });
+    const ops: Array<Promise<unknown>> = [];
+
+    if (mode === 'clear' && uniqueWalls.length > 0) {
+      ops.push(
+        apiFetch(`/api/maps/${currentMap.id}/walls/delete-batch`, {
+          method: 'POST',
+          json: { wallIds: uniqueWalls },
+        })
+      );
+    }
+
+    // In clear mode, only send cells that actually have an override (or all cells in paint modes)
+    const cellsToSubmit =
+      mode === 'clear'
+        ? uniqueCells.filter((c) =>
+            mapCellOverrides.some((ov) => ov.cellX === c.cellX && ov.cellY === c.cellY)
+          )
+        : uniqueCells;
+
+    if (cellsToSubmit.length > 0) {
+      ops.push(
+        apiFetch(`/api/maps/${currentMap.id}/cells/batch`, {
+          method: 'POST',
+          json: {
+            cells: cellsToSubmit,
+            mode,
+            blocksLight: true,
+            environmentStateId: mode === 'environment' ? (brushEnvId || null) : null,
+          },
+        })
+      );
+    }
+
     setPaintedCellsDraft([]);
-    await onRefresh();
+    setErasedWallIdsDraft([]);
+    setHoveredEraseWallId(null);
+
+    if (ops.length > 0) {
+      await Promise.all(ops);
+      await onRefresh();
+    }
   }
 
   // --- Map Canvas Pointer Handlers ---
@@ -977,14 +1048,18 @@ export function MapWorkspacePanel({
         currentMap.mapType === 'tactical' &&
         (gmTool === 'paint_block' || gmTool === 'paint_env' || gmTool === 'erase_cell')
       ) {
-        if (
+        const hitWalls =
+          gmTool === 'erase_cell' ? findWallsNearGridPoint(pt.rawCellX, pt.rawCellY) : [];
+        const inBounds =
           pt.cellX >= 0 &&
           pt.cellX < effectiveGridCols &&
           pt.cellY >= 0 &&
-          pt.cellY < effectiveGridRows
-        ) {
+          pt.cellY < effectiveGridRows;
+
+        if (inBounds || hitWalls.length > 0) {
           isBrushingRef.current = true;
-          setPaintedCellsDraft([{ cellX: pt.cellX, cellY: pt.cellY }]);
+          setPaintedCellsDraft(inBounds ? [{ cellX: pt.cellX, cellY: pt.cellY }] : []);
+          setErasedWallIdsDraft(hitWalls);
           e.currentTarget.setPointerCapture(e.pointerId);
         }
         return;
@@ -1104,16 +1179,34 @@ export function MapWorkspacePanel({
 
     if (isBrushingRef.current) {
       const pt = clientPointToWorld(e.clientX, e.clientY);
-      if (
-        pt &&
-        pt.cellX >= 0 &&
-        pt.cellX < effectiveGridCols &&
-        pt.cellY >= 0 &&
-        pt.cellY < effectiveGridRows
-      ) {
-        setPaintedCellsDraft((prev) => [...prev, { cellX: pt.cellX, cellY: pt.cellY }]);
+      if (pt) {
+        if (
+          pt.cellX >= 0 &&
+          pt.cellX < effectiveGridCols &&
+          pt.cellY >= 0 &&
+          pt.cellY < effectiveGridRows
+        ) {
+          setPaintedCellsDraft((prev) => [...prev, { cellX: pt.cellX, cellY: pt.cellY }]);
+        }
+        if (gmTool === 'erase_cell') {
+          const hitWalls = findWallsNearGridPoint(pt.rawCellX, pt.rawCellY);
+          if (hitWalls.length > 0) {
+            setErasedWallIdsDraft((prev) => [...prev, ...hitWalls]);
+          }
+        }
       }
       return;
+    }
+
+    // Hover highlight on walls/doors when Eraser (`Borracha`) is active
+    if (isEditMode && gmTool === 'erase_cell' && currentMap?.mapType === 'tactical') {
+      const pt = clientPointToWorld(e.clientX, e.clientY);
+      if (pt) {
+        const hit = findWallsNearGridPoint(pt.rawCellX, pt.rawCellY)[0] ?? null;
+        setHoveredEraseWallId((prev) => (prev === hit ? prev : hit));
+      }
+    } else if (hoveredEraseWallId) {
+      setHoveredEraseWallId(null);
     }
 
     if (draggingToken) {
@@ -1134,7 +1227,7 @@ export function MapWorkspacePanel({
     }
     if (isBrushingRef.current) {
       isBrushingRef.current = false;
-      void commitBrushCells(paintedCellsDraft);
+      void commitBrushCells(paintedCellsDraft, erasedWallIdsDraft);
       return;
     }
     if (draggingToken) {
@@ -2028,7 +2121,11 @@ export function MapWorkspacePanel({
 
                   {/* Thin Walls & Doors */}
                   {mapWalls.map((w) => {
-                    // In Play Mode, keep non-door walls subtle unless in Edit Mode
+                    const isMarkedForErase =
+                      isEditMode &&
+                      gmTool === 'erase_cell' &&
+                      (hoveredEraseWallId === w.id || erasedWallIdsDraft.includes(w.id));
+
                     if (!w.isDoor && !isEditMode) {
                       return (
                         <line
@@ -2051,27 +2148,41 @@ export function MapWorkspacePanel({
                         x2={effectiveOffX + w.x2 * effectiveSizePx}
                         y2={effectiveOffY + w.y2 * effectiveSizePx}
                         stroke={
-                          w.isDoor
-                            ? w.isOpen
-                              ? '#34d399'
-                              : '#f59e0b'
-                            : '#f87171'
+                          isMarkedForErase
+                            ? '#ef4444'
+                            : w.isDoor
+                              ? w.isOpen
+                                ? '#34d399'
+                                : '#f59e0b'
+                              : '#f87171'
                         }
-                        strokeWidth={Math.max(4, 5 / Math.min(1, zoom))}
-                        strokeDasharray={w.isDoor && w.isOpen ? '8 6' : undefined}
+                        strokeOpacity={erasedWallIdsDraft.includes(w.id) ? 0.35 : 1}
+                        strokeWidth={
+                          isMarkedForErase
+                            ? Math.max(7, 8 / Math.min(1, zoom))
+                            : Math.max(4, 5 / Math.min(1, zoom))
+                        }
+                        strokeDasharray={
+                          isMarkedForErase
+                            ? '6 4'
+                            : w.isDoor && w.isOpen
+                              ? '8 6'
+                              : undefined
+                        }
                         strokeLinecap="round"
                       />
                     );
                   })}
                 </svg>
 
-                {/* Interactive Door Buttons (1-Click Open/Close in Play & Edit Mode for GM) */}
+                {/* Interactive Door Buttons (1-Click Open/Close, or 1-Click Delete when Eraser is selected!) */}
                 {isGm &&
                   mapWalls
                     .filter((w) => w.isDoor)
                     .map((door) => {
                       const midX = effectiveOffX + ((door.x1 + door.x2) / 2) * effectiveSizePx;
                       const midY = effectiveOffY + ((door.y1 + door.y2) / 2) * effectiveSizePx;
+                      const isEraserActive = isEditMode && gmTool === 'erase_cell';
                       return (
                         <button
                           key={`door-btn-${door.id}`}
@@ -2079,16 +2190,30 @@ export function MapWorkspacePanel({
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (isEraserActive) {
+                              void apiFetch(`/api/walls/${door.id}`, {
+                                method: 'DELETE',
+                              }).then(() => onRefresh());
+                              return;
+                            }
                             void apiFetch(`/api/walls/${door.id}`, {
                               method: 'PATCH',
                               json: { isOpen: !door.isOpen },
                             }).then(() => onRefresh());
                           }}
-                          aria-label={door.isOpen ? 'Fechar porta' : 'Abrir porta'}
+                          aria-label={
+                            isEraserActive
+                              ? 'Apagar porta'
+                              : door.isOpen
+                                ? 'Fechar porta'
+                                : 'Abrir porta'
+                          }
                           title={
-                            door.isOpen
-                              ? 'Porta aberta (clique para fechar)'
-                              : 'Porta fechada (clique para abrir)'
+                            isEraserActive
+                              ? 'Clique para apagar esta porta'
+                              : door.isOpen
+                                ? 'Porta aberta (clique para fechar)'
+                                : 'Porta fechada (clique para abrir)'
                           }
                           className="rounded-full border flex items-center justify-center cursor-pointer shadow-lg"
                           style={{
@@ -2099,12 +2224,26 @@ export function MapWorkspacePanel({
                             height: '30px',
                             transform: `scale(${pinInvScale})`,
                             zIndex: 30,
-                            background: door.isOpen ? '#065f46' : 'var(--bg-surface)',
-                            borderColor: door.isOpen ? '#34d399' : 'var(--accent-amber)',
-                            color: door.isOpen ? '#ecfdf5' : 'var(--accent-amber)',
+                            background: isEraserActive
+                              ? '#7f1d1d'
+                              : door.isOpen
+                                ? '#065f46'
+                                : 'var(--bg-surface)',
+                            borderColor: isEraserActive
+                              ? '#f87171'
+                              : door.isOpen
+                                ? '#34d399'
+                                : 'var(--accent-amber)',
+                            color: isEraserActive
+                              ? '#fecaca'
+                              : door.isOpen
+                                ? '#ecfdf5'
+                                : 'var(--accent-amber)',
                           }}
                         >
-                          {door.isOpen ? (
+                          {isEraserActive ? (
+                            <Trash2 size={13} aria-hidden="true" />
+                          ) : door.isOpen ? (
                             <DoorOpen size={14} aria-hidden="true" />
                           ) : (
                             <DoorClosed size={14} aria-hidden="true" />

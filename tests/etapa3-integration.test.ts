@@ -637,5 +637,23 @@ describe('Stage 3 End-to-End Invariants (Macro Fog, Grid Calibration, Blocked/En
     expect(rotateAgain.data.heightPx).toBe(400);
     expect(rotateAgain.data.gridCols).toBe(12);
     expect(rotateAgain.data.gridRows).toBe(8);
+
+    // 8. Universal Eraser Batch Wall/Door Deletion (`POST /api/maps/:id/walls/delete-batch`)
+    const delWallsRes = await callApi<{ ok: boolean; deletedCount: number }>(
+      `/api/maps/${tacMapId}/walls/delete-batch`,
+      {
+        method: 'POST',
+        token: gmToken,
+        json: { wallIds: [doorId] },
+      }
+    );
+    expect(delWallsRes.status).toBe(200);
+    expect(delWallsRes.data.deletedCount).toBe(1);
+
+    const s3AfterWallErase = await callApi<Stage3SupplementPayload>(
+      `/api/adventures/${adventureId}/stage3`,
+      { token: gmToken }
+    );
+    expect(s3AfterWallErase.data.wallsByMap[tacMapId]?.length).toBe(0);
   });
 });
