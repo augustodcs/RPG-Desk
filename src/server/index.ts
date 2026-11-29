@@ -10,14 +10,27 @@ import fastifyStatic from '@fastify/static';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
 import { resolveHybridRoll } from '../shared/engine/dice.js';
+import { hasUnobstructedLineOfSight, type MinimalWall } from '../shared/engine/tactical-map.js';
+import type {
+  AdventurePresenceMember,
+  AdventurePresencePayload,
+  MapPingBroadcastPayload,
+  TokenDragPreviewBroadcastPayload,
+} from '../shared/etapa4-types.js';
 import type {
   BackupInfo,
+  CampaignRole,
   ConnectedDevice,
   HybridRollEvent,
   LogEntry,
   ServiceStatus,
 } from '../shared/types.js';
-import { getCampaignMemberRole, hashSessionToken, SESSION_COOKIE_NAME } from './auth.js';
+import {
+  getCampaignMemberRole,
+  hashSessionToken,
+  isCampaignGm,
+  SESSION_COOKIE_NAME,
+} from './auth.js';
 import { createHotBackupZip, getLatestBackup } from './backup.js';
 import { initDatabase } from './db.js';
 import { discoverLanEndpoints, generateLanQrDataUrl } from './network.js';
@@ -79,6 +92,17 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
   const recentLogs: LogEntry[] = [];
   const recentRolls: HybridRollEvent[] = [];
   const connectedDevices = new Map<string, ConnectedDevice>();
+
+  interface RoomSocketMember {
+    socketId: string;
+    userId: string;
+    displayName: string;
+    username: string;
+    role: CampaignRole;
+    deviceType: 'desktop' | 'mobile';
+    connectedAt: string;
+  }
+  const adventureRoomSockets = new Map<string, Map<string, RoomSocketMember>>();
 
   function pushLog(level: LogEntry['level'], source: LogEntry['source'], message: string) {
     const entry: LogEntry = {
@@ -234,7 +258,59 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     });
   }
 
-  // --- Socket.IO Real-Time Hub (Presence + Adventure Rooms) ---
+  // --- Socket.IO Real-Time Hub (Presence + Pings + Safe Drag Preview + Adventure Rooms) ---
+  function broadcastAdventurePresence(adventureId: string) {
+    const bySocket = adventureRoomSockets.get(adventureId);
+    const byUser = new Map<string, AdventurePresenceMember>();
+
+    if (bySocket) {
+      for (const entry of bySocket.values()) {
+        const existing = byUser.get(entry.userId);
+        if (!existing) {
+          byUser.set(entry.userId, {
+            userId: entry.userId,
+            displayName: entry.displayName,
+            username: entry.username,
+            role: entry.role,
+            deviceTypes: [entry.deviceType],
+            connectedAt: entry.connectedAt,
+          });
+        } else {
+          if (!existing.deviceTypes.includes(entry.deviceType)) {
+            existing.deviceTypes.push(entry.deviceType);
+          }
+        }
+      }
+    }
+
+    const roleOrder: Record<CampaignRole, number> = { gm: 0, co_gm: 1, player: 2 };
+    const members = [...byUser.values()].sort(
+      (a, b) =>
+        (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9) ||
+        a.displayName.localeCompare(b.displayName)
+    );
+
+    const payload: AdventurePresencePayload = { adventureId, members };
+    io.to(`adventure:${adventureId}`).emit('adventure:presence', payload);
+  }
+
+  const mapPingSchema = z.object({
+    adventureId: z.string().uuid(),
+    mapId: z.string().uuid(),
+    xPct: z.number().min(0).max(100),
+    yPct: z.number().min(0).max(100),
+    focusCamera: z.boolean().optional(),
+  });
+
+  const tokenDragSchema = z.object({
+    adventureId: z.string().uuid(),
+    mapId: z.string().uuid(),
+    tokenId: z.string().uuid(),
+    xCell: z.number().min(-10).max(350),
+    yCell: z.number().min(-10).max(350),
+    active: z.boolean(),
+  });
+
   io.on('connection', (socket) => {
     const ua = String(socket.handshake.headers['user-agent'] ?? '');
     const clientKind = String(socket.handshake.query.client ?? '');
@@ -293,19 +369,234 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
         .prepare('SELECT campaign_id FROM adventures WHERE id = ?')
         .get(payload.adventureId) as { campaign_id: string } | undefined;
       if (!adv) return;
-      if (getCampaignMemberRole(db, adv.campaign_id, authUser.id)) {
+      const role = getCampaignMemberRole(db, adv.campaign_id, authUser.id);
+      if (role) {
         void socket.join(`adventure:${payload.adventureId}`);
+        let roomMap = adventureRoomSockets.get(payload.adventureId);
+        if (!roomMap) {
+          roomMap = new Map();
+          adventureRoomSockets.set(payload.adventureId, roomMap);
+        }
+        roomMap.set(socket.id, {
+          socketId: socket.id,
+          userId: authUser.id,
+          displayName: authUser.display_name,
+          username: authUser.username,
+          role,
+          deviceType: isMobile ? 'mobile' : 'desktop',
+          connectedAt: device.connectedAt,
+        });
+        broadcastAdventurePresence(payload.adventureId);
       }
     });
 
     socket.on('adventure:leave', (payload: { adventureId?: string }) => {
       if (payload?.adventureId) {
         void socket.leave(`adventure:${payload.adventureId}`);
+        const roomMap = adventureRoomSockets.get(payload.adventureId);
+        if (roomMap?.delete(socket.id)) {
+          if (roomMap.size === 0) adventureRoomSockets.delete(payload.adventureId);
+          broadcastAdventurePresence(payload.adventureId);
+        }
+      }
+    });
+
+    // Ephemeral Real-Time Map Beacon Ping (Macro & Tactical Maps)
+    socket.on('map:ping', (rawPayload: unknown) => {
+      if (!authUser) return;
+      const parsed = mapPingSchema.safeParse(rawPayload);
+      if (!parsed.success) return;
+      const d = parsed.data;
+
+      const adv = db.sqlite
+        .prepare('SELECT campaign_id FROM adventures WHERE id = ?')
+        .get(d.adventureId) as { campaign_id: string } | undefined;
+      if (!adv) return;
+
+      const role = getCampaignMemberRole(db, adv.campaign_id, authUser.id);
+      if (!role) return;
+
+      const mapExists = db.sqlite
+        .prepare('SELECT id FROM maps WHERE id = ? AND adventure_id = ?')
+        .get(d.mapId, d.adventureId);
+      if (!mapExists) return;
+
+      const isGm = isCampaignGm(db, adv.campaign_id, authUser.id);
+      const pingMsg: MapPingBroadcastPayload = {
+        pingId: crypto.randomUUID(),
+        adventureId: d.adventureId,
+        mapId: d.mapId,
+        senderUserId: authUser.id,
+        senderName: authUser.display_name,
+        senderRole: role,
+        color: isGm ? '#f59e0b' : '#34d399',
+        xPct: Number(d.xPct.toFixed(4)),
+        yPct: Number(d.yPct.toFixed(4)),
+        focusCamera: isGm && Boolean(d.focusCamera),
+        createdAt: new Date().toISOString(),
+      };
+
+      io.to(`adventure:${d.adventureId}`).emit('map:pinged', pingMsg);
+    });
+
+    // Ephemeral Real-Time Token Drag Preview (Anti-Cheat Sanitized: NEVER leaks hidden or occluded GM tokens!)
+    socket.on('token:drag-preview', (rawPayload: unknown) => {
+      if (!authUser) return;
+      const parsed = tokenDragSchema.safeParse(rawPayload);
+      if (!parsed.success) return;
+      const d = parsed.data;
+
+      const adv = db.sqlite
+        .prepare('SELECT campaign_id FROM adventures WHERE id = ?')
+        .get(d.adventureId) as { campaign_id: string } | undefined;
+      if (!adv) return;
+
+      const role = getCampaignMemberRole(db, adv.campaign_id, authUser.id);
+      if (!role) return;
+      const isGm = isCampaignGm(db, adv.campaign_id, authUser.id);
+
+      const tok = db.sqlite
+        .prepare(
+          `SELECT t.id, t.x_cell, t.y_cell, t.is_hidden,
+                  c.owner_user_id, c.controller_user_id, c.kind,
+                  m.grid_cols, m.grid_rows
+           FROM map_tokens t
+           JOIN creatures c ON c.id = t.creature_id
+           JOIN maps m ON m.id = t.map_id
+           WHERE t.id = ? AND t.map_id = ? AND m.adventure_id = ?`
+        )
+        .get(d.tokenId, d.mapId, d.adventureId) as
+        | {
+            id: string;
+            x_cell: number;
+            y_cell: number;
+            is_hidden: number;
+            owner_user_id: string | null;
+            controller_user_id: string | null;
+            kind: string;
+            grid_cols: number;
+            grid_rows: number;
+          }
+        | undefined;
+      if (!tok) return;
+
+      if (!isGm && tok.owner_user_id !== authUser.id && tok.controller_user_id !== authUser.id) {
+        return;
+      }
+
+      const roomMap = adventureRoomSockets.get(d.adventureId);
+      if (!roomMap) return;
+
+      const msg: TokenDragPreviewBroadcastPayload = {
+        adventureId: d.adventureId,
+        mapId: d.mapId,
+        tokenId: d.tokenId,
+        senderUserId: authUser.id,
+        senderName: authUser.display_name,
+        xCell: d.xCell,
+        yCell: d.yCell,
+        active: d.active,
+      };
+
+      const isHiddenToken = Boolean(tok.is_hidden);
+      const isPlayerControlledAlly =
+        tok.kind === 'pc' || Boolean(tok.owner_user_id) || Boolean(tok.controller_user_id);
+
+      // Prepare lightweight LoS blockers only if dragging a non-hidden GM monster/NPC
+      let lightBlockingCells: Uint8Array | null = null;
+      let opaqueWalls: MinimalWall[] | null = null;
+
+      for (const [targetSocketId, member] of roomMap.entries()) {
+        if (targetSocketId === socket.id) continue;
+
+        const recipientIsGm = member.role === 'gm' || member.role === 'co_gm';
+        if (recipientIsGm) {
+          io.to(targetSocketId).emit('token:drag-previewed', msg);
+          continue;
+        }
+
+        // Anti-Cheat 1: Hidden tokens NEVER broadcast drag previews to players!
+        if (isHiddenToken) continue;
+
+        // Anti-Cheat 2: Party PCs/allies are visible to party; GM monsters require LoS from player's tokens!
+        if (!isPlayerControlledAlly) {
+          if (!lightBlockingCells || !opaqueWalls) {
+            const cols = Math.max(1, Number(tok.grid_cols ?? 24));
+            const rows = Math.max(1, Number(tok.grid_rows ?? 16));
+            lightBlockingCells = new Uint8Array(cols * rows);
+            const cellRows = db.sqlite
+              .prepare(
+                'SELECT cell_x, cell_y FROM map_cell_overrides WHERE map_id = ? AND blocks_light = 1'
+              )
+              .all(d.mapId) as Array<{ cell_x: number; cell_y: number }>;
+            for (const c of cellRows) {
+              if (c.cell_x >= 0 && c.cell_x < cols && c.cell_y >= 0 && c.cell_y < rows) {
+                lightBlockingCells[c.cell_y * cols + c.cell_x] = 1;
+              }
+            }
+            const wallRows = db.sqlite
+              .prepare('SELECT * FROM map_walls WHERE map_id = ?')
+              .all(d.mapId) as Array<Record<string, unknown>>;
+            opaqueWalls = wallRows
+              .map((w) => ({
+                wallKind: (w.wall_kind ? String(w.wall_kind) : 'wall') as MinimalWall['wallKind'],
+                x1: Number(w.x1),
+                y1: Number(w.y1),
+                x2: Number(w.x2),
+                y2: Number(w.y2),
+                blocksLight: Boolean(w.blocks_light),
+                blocksMovement: Boolean(w.blocks_movement),
+                isDoor: Boolean(w.is_door),
+                isOpen: Boolean(w.is_open),
+              }))
+              .filter(
+                (w) =>
+                  w.blocksLight &&
+                  !((w.isDoor || w.wallKind === 'door' || w.wallKind === 'window') && w.isOpen)
+              );
+          }
+
+          const cols = Math.max(1, Number(tok.grid_cols ?? 24));
+          const rows = Math.max(1, Number(tok.grid_rows ?? 16));
+          const obsRows = db.sqlite
+            .prepare(
+              `SELECT t.x_cell, t.y_cell
+               FROM map_tokens t
+               JOIN creatures c ON c.id = t.creature_id
+               WHERE t.map_id = ? AND (c.owner_user_id = ? OR c.controller_user_id = ?)`
+            )
+            .all(d.mapId, member.userId, member.userId) as Array<{
+            x_cell: number;
+            y_cell: number;
+          }>;
+
+          const canSeeDrag = obsRows.some((obs) =>
+            hasUnobstructedLineOfSight(
+              obs.x_cell + 0.5,
+              obs.y_cell + 0.5,
+              d.xCell + 0.5,
+              d.yCell + 0.5,
+              cols,
+              rows,
+              lightBlockingCells!,
+              opaqueWalls!
+            )
+          );
+          if (!canSeeDrag) continue;
+        }
+
+        io.to(targetSocketId).emit('token:drag-previewed', msg);
       }
     });
 
     socket.on('disconnect', () => {
       connectedDevices.delete(socket.id);
+      for (const [advId, roomMap] of adventureRoomSockets.entries()) {
+        if (roomMap.delete(socket.id)) {
+          if (roomMap.size === 0) adventureRoomSockets.delete(advId);
+          broadcastAdventurePresence(advId);
+        }
+      }
       if (deviceType !== 'console') {
         pushLog('info', 'ws', `Desconectado: ${device.label}`);
       }

@@ -1,15 +1,30 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
-import { AdventureStage1Page } from './pages/AdventureStage1Page.tsx';
 import { AuthPage } from './pages/AuthPage.tsx';
-import { CampaignDetailPage } from './pages/CampaignDetailPage.tsx';
-import { CampaignsHubPage } from './pages/CampaignsHubPage.tsx';
-import { IamPanelPage } from './pages/IamPanelPage.tsx';
 import { MiniConsolePage } from './pages/MiniConsolePage.tsx';
-import { ProfilePage } from './pages/ProfilePage.tsx';
-import { TemplatesLibraryPage } from './pages/TemplatesLibraryPage.tsx';
-import { WebShowcasePage } from './pages/WebShowcasePage.tsx';
+
+const AdventureStage1Page = lazy(() =>
+  import('./pages/AdventureStage1Page.tsx').then((m) => ({ default: m.AdventureStage1Page }))
+);
+const CampaignDetailPage = lazy(() =>
+  import('./pages/CampaignDetailPage.tsx').then((m) => ({ default: m.CampaignDetailPage }))
+);
+const CampaignsHubPage = lazy(() =>
+  import('./pages/CampaignsHubPage.tsx').then((m) => ({ default: m.CampaignsHubPage }))
+);
+const IamPanelPage = lazy(() =>
+  import('./pages/IamPanelPage.tsx').then((m) => ({ default: m.IamPanelPage }))
+);
+const ProfilePage = lazy(() =>
+  import('./pages/ProfilePage.tsx').then((m) => ({ default: m.ProfilePage }))
+);
+const TemplatesLibraryPage = lazy(() =>
+  import('./pages/TemplatesLibraryPage.tsx').then((m) => ({ default: m.TemplatesLibraryPage }))
+);
+const WebShowcasePage = lazy(() =>
+  import('./pages/WebShowcasePage.tsx').then((m) => ({ default: m.WebShowcasePage }))
+);
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { loading, user, needsBootstrap } = useAuth();
@@ -112,7 +127,15 @@ export function App() {
   return (
     <HashRouter>
       <AuthProvider>
-        <AppRoutes />
+        <Suspense
+          fallback={
+            <div className="min-h-dvh flex items-center justify-center text-sm font-display">
+              Carregando módulo da mesa...
+            </div>
+          }
+        >
+          <AppRoutes />
+        </Suspense>
       </AuthProvider>
     </HashRouter>
   );

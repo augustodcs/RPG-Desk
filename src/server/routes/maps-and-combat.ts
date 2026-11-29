@@ -46,6 +46,7 @@ import type {
   TurnParticipantRecord,
   TurnTrackerRecord,
 } from '../../shared/etapa3-types.js';
+import type { AdventureSyncScope } from '../../shared/etapa4-types.js';
 import type { VisibilityScope } from '../../shared/types.js';
 import {
   canViewEntity,
@@ -226,8 +227,11 @@ export function registerMapsAndCombatRoutes(
   db: RpgDeskDatabase,
   io: SocketIOServer
 ) {
-  function emitAdventureSync(adventureId: string) {
-    io.to(`adventure:${adventureId}`).emit('adventure:sync', { adventureId });
+  function emitAdventureSync(
+    adventureId: string,
+    scopes: AdventureSyncScope[] = ['stage3']
+  ) {
+    io.to(`adventure:${adventureId}`).emit('adventure:sync', { adventureId, scopes });
   }
 
   function getAdventureRow(adventureId: string) {
@@ -1323,7 +1327,7 @@ export function registerMapsAndCombatRoutes(
       );
     });
 
-    emitAdventureSync(adv.id);
+    emitAdventureSync(adv.id, ['workspace', 'stage3']);
     return { id: pinId };
   });
 
@@ -1380,7 +1384,7 @@ export function registerMapsAndCombatRoutes(
       }
     });
 
-    emitAdventureSync(adv.id);
+    emitAdventureSync(adv.id, ['workspace', 'stage3']);
     return { ok: true };
   });
 
@@ -1400,7 +1404,7 @@ export function registerMapsAndCombatRoutes(
     }
 
     db.sqlite.prepare('DELETE FROM map_pins WHERE id = ?').run(pinId);
-    emitAdventureSync(adv.id);
+    emitAdventureSync(adv.id, ['workspace', 'stage3']);
     return { ok: true };
   });
 
@@ -1627,6 +1631,73 @@ export function registerMapsAndCombatRoutes(
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
     return { id: wallId, wallKind: resolvedKind };
+  });
+
+  app.post('/api/maps/:mapId/walls/batch', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapId = String((req.params as { mapId: string }).mapId);
+    const mapRow = db.sqlite
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(mapId) as Record<string, unknown> | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(String(mapRow.adventure_id));
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre constrói paredes e cercas em lote.' });
+    }
+
+    const segSchema = z.object({
+      wallKind: z.enum(['wall', 'passable_wall', 'door', 'window']).default('wall'),
+      x1: z.number().min(-50).max(500),
+      y1: z.number().min(-50).max(500),
+      x2: z.number().min(-50).max(500),
+      y2: z.number().min(-50).max(500),
+      blocksLight: z.boolean().optional(),
+      blocksMovement: z.boolean().optional(),
+      isOpen: z.boolean().default(false),
+    });
+    const schema = z.object({
+      segments: z.array(segSchema).min(1).max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Lote de arestas inválido.' });
+
+    const wallIds: string[] = [];
+    const insStmt = db.sqlite.prepare(
+      `INSERT INTO map_walls (
+        id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    db.runTransaction(() => {
+      for (const seg of parsed.data.segments) {
+        if (Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) < 1e-4) continue;
+        const wid = crypto.randomUUID();
+        const bLight =
+          seg.blocksLight ?? (seg.wallKind === 'wall' || seg.wallKind === 'door');
+        const bMove = seg.blocksMovement ?? seg.wallKind !== 'passable_wall';
+        insStmt.run(
+          wid,
+          mapId,
+          seg.wallKind,
+          seg.x1,
+          seg.y1,
+          seg.x2,
+          seg.y2,
+          bLight ? 1 : 0,
+          bMove ? 1 : 0,
+          seg.wallKind === 'door' ? 1 : 0,
+          seg.isOpen ? 1 : 0
+        );
+        wallIds.push(wid);
+      }
+    });
+
+    syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
+    emitAdventureSync(adv.id);
+    return { ok: true, wallIds };
   });
 
   app.patch('/api/walls/:wallId', async (req, reply) => {
@@ -2020,7 +2091,12 @@ export function registerMapsAndCombatRoutes(
     });
 
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
-    emitAdventureSync(adv.id);
+    emitAdventureSync(
+      adv.id,
+      validation.enteredEnvironmentIds.length > 0
+        ? ['workspace', 'stage2', 'stage3']
+        : ['stage3']
+    );
     return {
       ok: true,
       xCell: validation.snappedX,
@@ -2137,7 +2213,10 @@ export function registerMapsAndCombatRoutes(
     });
 
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
-    emitAdventureSync(adv.id);
+    emitAdventureSync(
+      adv.id,
+      d.mountedOnTokenId !== undefined ? ['workspace', 'stage3'] : ['stage3']
+    );
     return { ok: true };
   });
 
@@ -2247,7 +2326,10 @@ export function registerMapsAndCombatRoutes(
     });
 
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
-    emitAdventureSync(adv.id);
+    emitAdventureSync(
+      adv.id,
+      d.durationSeconds ? ['stage2', 'stage3'] : ['stage3']
+    );
     return { id: lightId };
   });
 

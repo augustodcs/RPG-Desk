@@ -11,7 +11,9 @@ import {
   History,
   PackagePlus,
   Plus,
+  Smartphone,
   Swords,
+  Users,
 } from 'lucide-react';
 import { CLOCK_SCALE_LABELS, formatInGameTick } from '@shared/engine/memory.ts';
 import type {
@@ -23,6 +25,12 @@ import type {
 } from '@shared/etapa1-types.ts';
 import type { Stage2SupplementPayload } from '@shared/etapa2-types.ts';
 import type { Stage3SupplementPayload } from '@shared/etapa3-types.ts';
+import type {
+  AdventurePresenceMember,
+  AdventurePresencePayload,
+  AdventureSyncEventPayload,
+  AdventureSyncScope,
+} from '@shared/etapa4-types.ts';
 import type { ClockScale, VisibilityScope } from '@shared/types.ts';
 import { AppShell } from '../components/AppShell.tsx';
 import { CreatureSheetPanel } from '../components/adventure/CreatureSheetPanel.tsx';
@@ -53,6 +61,7 @@ export function AdventureStage1Page() {
   const [workspace, setWorkspace] = useState<AdventureWorkspacePayload | null>(null);
   const [stage2, setStage2] = useState<Stage2SupplementPayload | null>(null);
   const [stage3, setStage3] = useState<Stage3SupplementPayload | null>(null);
+  const [presenceMembers, setPresenceMembers] = useState<AdventurePresenceMember[]>([]);
   const [selectedCreatureId, setSelectedCreatureId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
 
@@ -118,32 +127,56 @@ export function AdventureStage1Page() {
   const [historyItem, setHistoryItem] = useState<ItemRecord | null>(null);
   const [historyRecords, setHistoryRecords] = useState<ItemHistoryRecord[]>([]);
 
+  const loadScopes = useCallback(
+    async (scopes?: AdventureSyncScope[]) => {
+      if (!adventureId) return;
+      const all = !scopes || scopes.length === 0;
+      const needWs = all || scopes.includes('workspace');
+      const needS2 = all || scopes.includes('stage2');
+      const needS3 = all || scopes.includes('stage3');
+
+      const [wsData, s2Data, s3Data] = await Promise.all([
+        needWs
+          ? apiFetch<AdventureWorkspacePayload>(`/api/adventures/${adventureId}/workspace`)
+          : Promise.resolve(null),
+        needS2
+          ? apiFetch<Stage2SupplementPayload>(`/api/adventures/${adventureId}/stage2`)
+          : Promise.resolve(null),
+        needS3
+          ? apiFetch<Stage3SupplementPayload>(`/api/adventures/${adventureId}/stage3`)
+          : Promise.resolve(null),
+      ]);
+
+      if (wsData) {
+        setWorkspace(wsData);
+        setSelectedCreatureId((prev) => {
+          if (prev && wsData.creatures.some((c) => c.id === prev)) return prev;
+          const myPc = wsData.creatures.find(
+            (c) =>
+              c.kind === 'pc' &&
+              (c.ownerUserId === user?.id || c.controllerUserId === user?.id)
+          );
+          return myPc?.id ?? wsData.creatures[0]?.id ?? null;
+        });
+
+        setSelectedPinId((prev) => {
+          if (prev && wsData.lootContainers.some((p) => p.id === prev)) return prev;
+          return wsData.lootContainers[0]?.id ?? null;
+        });
+      }
+      if (s2Data) setStage2(s2Data);
+      if (s3Data) setStage3(s3Data);
+    },
+    [adventureId, user?.id]
+  );
+
   const loadAll = useCallback(async () => {
-    if (!adventureId) return;
-    const [wsData, s2Data, s3Data] = await Promise.all([
-      apiFetch<AdventureWorkspacePayload>(`/api/adventures/${adventureId}/workspace`),
-      apiFetch<Stage2SupplementPayload>(`/api/adventures/${adventureId}/stage2`),
-      apiFetch<Stage3SupplementPayload>(`/api/adventures/${adventureId}/stage3`),
-    ]);
-    setWorkspace(wsData);
-    setStage2(s2Data);
-    setStage3(s3Data);
+    await loadScopes();
+  }, [loadScopes]);
 
-    setSelectedCreatureId((prev) => {
-      if (prev && wsData.creatures.some((c) => c.id === prev)) return prev;
-      const myPc = wsData.creatures.find(
-        (c) =>
-          c.kind === 'pc' &&
-          (c.ownerUserId === user?.id || c.controllerUserId === user?.id)
-      );
-      return myPc?.id ?? wsData.creatures[0]?.id ?? null;
-    });
-
-    setSelectedPinId((prev) => {
-      if (prev && wsData.lootContainers.some((p) => p.id === prev)) return prev;
-      return wsData.lootContainers[0]?.id ?? null;
-    });
-  }, [adventureId, user?.id]);
+  const refreshStage3Only = useCallback(async () => {
+    await loadScopes(['stage3']);
+  }, [loadScopes]);
 
   useEffect(() => {
     void loadAll();
@@ -153,18 +186,26 @@ export function AdventureStage1Page() {
     if (!socket || !adventureId) return;
     socket.emit('adventure:join', { adventureId });
 
-    const onSync = (payload: { adventureId?: string }) => {
+    const onSync = (payload: AdventureSyncEventPayload) => {
       if (!payload?.adventureId || payload.adventureId === adventureId) {
-        void loadAll();
+        void loadScopes(payload?.scopes);
       }
     };
+    const onPresence = (payload: AdventurePresencePayload) => {
+      if (payload?.adventureId === adventureId) {
+        setPresenceMembers(payload.members ?? []);
+      }
+    };
+
     socket.on('adventure:sync', onSync);
+    socket.on('adventure:presence', onPresence);
 
     return () => {
       socket.emit('adventure:leave', { adventureId });
       socket.off('adventure:sync', onSync);
+      socket.off('adventure:presence', onPresence);
     };
-  }, [socket, adventureId, loadAll]);
+  }, [socket, adventureId, loadScopes]);
 
   const isGm = workspace?.campaign.isGm ?? false;
 
@@ -546,6 +587,52 @@ export function AdventureStage1Page() {
       }`}
       actions={
         <>
+          {/* Live Adventure Room Presence Chips */}
+          {presenceMembers.length > 0 && (
+            <div
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+              }}
+              title={presenceMembers
+                .map(
+                  (m) =>
+                    `${m.displayName} (${m.role === 'gm' ? 'Mestre' : m.role === 'co_gm' ? 'Co-Mestre' : 'Jogador'} • ${m.deviceTypes.includes('mobile') ? 'Celular' : 'Desktop'})`
+                )
+                .join(' | ')}
+            >
+              <Users size={13} style={{ color: 'var(--status-ok)' }} aria-hidden="true" />
+              <span className="font-semibold" style={{ color: 'var(--fg-secondary)' }}>
+                {presenceMembers.length} na mesa:
+              </span>
+              <div className="flex items-center gap-1">
+                {presenceMembers.slice(0, 5).map((m) => (
+                  <span
+                    key={m.userId}
+                    className="px-1.5 py-0.5 rounded-md font-bold text-[10px] inline-flex items-center gap-1"
+                    style={{
+                      background:
+                        m.role === 'gm' || m.role === 'co_gm'
+                          ? 'var(--accent-amber-soft)'
+                          : 'var(--bg-surface)',
+                      color:
+                        m.role === 'gm' || m.role === 'co_gm'
+                          ? 'var(--accent-amber)'
+                          : 'var(--fg-primary)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <span>{m.displayName.split(' ')[0]}</span>
+                    {m.deviceTypes.includes('mobile') && (
+                      <Smartphone size={10} aria-hidden="true" />
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <Link
             to={`/campaigns/${workspace.campaign.id}`}
             className="px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 no-underline"
@@ -732,7 +819,8 @@ export function AdventureStage1Page() {
                 stage2={stage2}
                 stage3={stage3}
                 currentUserId={user?.id ?? ''}
-                onRefresh={loadAll}
+                socket={socket}
+                onRefresh={refreshStage3Only}
                 onOpenCreatureSheet={(cid) => {
                   setSelectedCreatureId(cid);
                   setMobileMode('sheet');
@@ -892,7 +980,8 @@ export function AdventureStage1Page() {
               stage2={stage2}
               stage3={stage3}
               currentUserId={user?.id ?? ''}
-              onRefresh={loadAll}
+              socket={socket}
+              onRefresh={refreshStage3Only}
               onOpenCreatureSheet={(cid) => {
                 setSelectedCreatureId(cid);
                 setCenterMode('sheets');

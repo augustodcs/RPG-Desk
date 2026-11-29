@@ -47,32 +47,32 @@ Ao implementar migrations, serviços de backend, eventos WebSocket ou componente
 
 ---
 
-## 3. Roteiro de Desenvolvimento
+## 3. Roteiro de Desenvolvimento (Concluído)
 
 ### Etapa 0.5 — Ambiente, GitHub, Design System, Serviço Host & System Tray
-- [ ] Inicializar repositório Git público (compatível com GitHub Desktop), `.gitignore` blindado para dados locais e monorepo TypeScript.
-- [ ] Criar Identidade Visual *"Mesa Tática & Grimório Moderno"* + Logo/Ícones oficiais **d20 sobre Mesa Tática** (`.svg`, `.ico` Windows 11, estados do System Tray e dados `d4–d100`).
-- [ ] Implementar Servidor Local (Fastify + Socket.IO + SQLite WAL em RAM + descoberta de IP LAN Wi-Fi + QR Code + backup `.zip`).
-- [ ] Implementar App Host Electron com **Mini Console de Status** e recolhimento para a **Bandeja do Sistema do Windows 11** ao fechar (`X`), mais prévia web viva da identidade visual.
+- [x] Inicializar repositório Git público (compatível com GitHub Desktop), `.gitignore` blindado para dados locais e monorepo TypeScript.
+- [x] Criar Identidade Visual *"Mesa Tática & Grimório Moderno"* + Logo/Ícones oficiais **d20 sobre Mesa Tática** (`.svg`, `.ico` Windows 11, estados do System Tray e dados `d4–d100`).
+- [x] Implementar Servidor Local (Fastify + Socket.IO + SQLite WAL em RAM + descoberta de IP LAN Wi-Fi + QR Code + backup `.zip`).
+- [x] Implementar App Host Electron com **Mini Console de Status** e recolhimento para a **Bandeja do Sistema do Windows 11** ao fechar (`X`), mais prévia web viva da identidade visual.
 
 ### Etapa 1 — Fundação, IAM, Templates, Fichas e Inventário
-- [ ] Migrations/schema inicial SQLite: `users`/`profiles`, `iam_role_requests`, `iam_audit_logs`, `campaigns`, `campaign_members`, `campaign_invites`, `campaign_role_requests`, `campaign_membership_audit`.
-- [ ] Setup inicial `super_admin`, telas de Auth local, Hub de Campanhas, Consentimento de Papéis e Painel IAM.
-- [ ] Schema e APIs de `rule_templates`, `template_fields`, `adventures`, `adventure_sheet_fields`, `creatures`, `creature_field_values`, `creature_links`, `items`, `item_history` + seed do preset **Old Dragon**.
-- [ ] Motor de fórmulas AST (sem `eval`), editor ao vivo de campos da aventura, Ficha Única de Criatura e Inventário por contêineres com pipeline de imagem multi-core (`sharp` WebP) e mídia protegida por sessão.
+- [x] Migrations/schema inicial SQLite: `users`/`profiles`, `iam_role_requests`, `iam_audit_logs`, `campaigns`, `campaign_members`, `campaign_invites`, `campaign_role_requests`, `campaign_membership_audit`.
+- [x] Setup inicial `super_admin`, telas de Auth local, Hub de Campanhas, Consentimento de Papéis e Painel IAM.
+- [x] Schema e APIs de `rule_templates`, `template_fields`, `adventures`, `adventure_sheet_fields`, `creatures`, `creature_field_values`, `creature_links`, `items`, `item_history` + seed do preset **Old Dragon**.
+- [x] Motor de fórmulas AST (sem `eval`), editor ao vivo de campos da aventura, Ficha Única de Criatura e Inventário por contêineres com pipeline de imagem multi-core (`sharp` WebP) e mídia protegida por sessão.
 
 ### Etapa 2 — Sessão ao Vivo, Relógio, Clima, Ações e Lembranças
-- [ ] Schema e serviços transacionais de `sessions`, `session_logs`, `mural_posts`, `modifier_presets`, `environment_states`, `active_effects`, `turn_locks`, `turn_summaries`, `memories`, `interactions`, `custom_actions`, `roll_requests`.
-- [ ] Mural da Aventura, Crônica ("Descrição do Momento") e Interações com impersonação de NPC + trocas atômicas.
-- [ ] Relógio com escala variável, Janela de Resumo/Conferência de Turno e Bloqueios de Turno (`turn_locks`).
-- [ ] Climas/Ambientes e edição individual de buffs/debuffs por criatura e categoria de ação.
-- [ ] Lembranças com decaimento no servidor e toggle de visão dupla do Mestre + Rolador Híbrido (dado físico + rolador digital aleatório/3D) e mini-tabelas.
+- [x] Schema e serviços transacionais de `sessions`, `session_logs`, `mural_posts`, `modifier_presets`, `environment_states`, `active_effects`, `turn_locks`, `turn_summaries`, `memories`, `interactions`, `custom_actions`, `roll_requests`.
+- [x] Mural da Aventura, Crônica ("Descrição do Momento") e Interações com impersonação de NPC + trocas atômicas.
+- [x] Relógio com escala variável, Janela de Resumo/Conferência de Turno e Bloqueios de Turno (`turn_locks`).
+- [x] Climas/Ambientes e edição individual de buffs/debuffs por criatura e categoria de ação.
+- [x] Lembranças com decaimento no servidor e toggle de visão dupla do Mestre + Rolador Híbrido (dado físico + rolador digital aleatório) e mini-tabelas.
 
 ### Etapa 3 — Mapas Multi-Perspectiva e Combate Tático
-- [ ] Schema de `maps`, `map_cell_overrides`, `map_pins`, `map_macro_knowledge`, `map_tokens`, `map_walls`, `map_light_sources`, `map_explored_cells`, `turn_trackers`, `turn_participants`.
-- [ ] Mapa Macro (pins + névoa individual) e Mapa Tático (calibrador de grid, pincel de células bloqueadas/ambientais, paredes/portas, modo de ocupação bloqueado/livre, tamanhos de token e montarias acopladas).
-- [ ] Camada GPU WebGL2 + WebWorker de Raycasting 2D para visão em 3 estados (Desconhecido, Memória Espacial, Visível Agora), partículas sutis de clima, auditoria "Visualizar como Jogador X" e iniciativa.
+- [x] Schema de `maps`, `map_cell_overrides`, `map_pins`, `map_macro_knowledge`, `map_tokens`, `map_walls`, `map_light_sources`, `map_explored_cells`, `turn_trackers`, `turn_participants`.
+- [x] Mapa Macro (pins + névoa individual) e Mapa Tático (calibrador de grid, Modo Jogo vs. Modo Edição, Tela Cheia, rotação de imagem, pincel/borracha universal, paredes bloqueantes vs. atravessáveis, portas e janelas com recorte automático de vão, construção estilo CAD/jogos de arestas com trava angular `90°/45°/30°/15°`, polilinha, cômodo retangular, imãs de vértices/arestas, modo de ocupação e montarias acopladas).
+- [x] Camada GPU WebGL2 + WebWorker de Raycasting 2D para visão em 3 estados (Desconhecido, Memória Espacial, Visível Agora), partículas sutis de clima, auditoria "Visualizar como Jogador X" e iniciativa.
 
 ### Etapa 4 — Polimento Multiusuário em Tempo Real & Empacotamento
-- [ ] Sincronização fina via Socket.IO (eventos granulares por sala da aventura, preview de arraste/ping, presença online).
-- [ ] Otimização responsiva Mobile/PWA para jogadores na mesa presencial Wi-Fi e empacotamento para distribuição no GitHub.
+- [x] Sincronização fina via Socket.IO (eventos granulares por escopo da aventura, presença online ao vivo, pings/sinalizadores animados com foco de câmera opcional do Mestre e prévia de arraste protegida contra trapaça).
+- [x] Otimização responsiva Mobile/PWA para jogadores na mesa presencial Wi-Fi (code-splitting de rotas/pacotes, Web App Manifest + Service Worker LAN) e empacotamento para distribuição no GitHub.

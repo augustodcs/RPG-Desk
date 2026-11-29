@@ -17,3 +17,16 @@ createRoot(rootElement).render(
     <App />
   </React.StrictMode>
 );
+
+// Register LAN PWA Service Worker on HTTP/HTTPS browsers (skip Electron file:// console)
+if (
+  typeof window !== 'undefined' &&
+  'serviceWorker' in navigator &&
+  window.location.protocol.startsWith('http')
+) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js').catch(() => {
+      // Non-HTTPS LAN HTTP on some mobile browsers blocks SW silently; manifest & app continue normally
+    });
+  });
+}

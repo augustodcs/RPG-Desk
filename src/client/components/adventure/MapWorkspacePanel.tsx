@@ -15,7 +15,9 @@ import {
   Grid,
   GripHorizontal,
   Layers,
+  Link2,
   Lock,
+  Magnet,
   MapPin,
   Maximize,
   Maximize2,
@@ -24,17 +26,21 @@ import {
   Package,
   Paintbrush,
   Plus,
+  Radio,
   RotateCcw,
   RotateCw,
   ScrollText,
   ShieldAlert,
   Sparkles,
+  Square,
   Sun,
   Trash2,
+  Undo2,
   Wrench,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type { Socket } from 'socket.io-client';
 import {
   computeReachableCells,
   computeVisibilityGrid,
@@ -60,6 +66,10 @@ import type {
   MapWallRecord,
   Stage3SupplementPayload,
 } from '@shared/etapa3-types.ts';
+import type {
+  MapPingBroadcastPayload,
+  TokenDragPreviewBroadcastPayload,
+} from '@shared/etapa4-types.ts';
 import type { VisibilityScope } from '@shared/types.js';
 import { apiFetch, uploadMediaFile } from '../../lib/api.ts';
 import type {
@@ -85,6 +95,18 @@ type GmMapTool =
   | 'macro_reveal'
   | 'add_pin';
 
+type EdgeBuildShapeMode = 'chain' | 'single' | 'rect';
+type EdgeAngleLockStep = 0 | 90 | 45 | 30 | 15;
+type EdgeGridSnapMode = 'pixel' | 'corner' | 'half';
+type AnchorSnapKind = 'none' | 'vertex' | 'midpoint' | 'edge' | 'close_loop' | 'grid';
+
+interface SmartGuideLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 interface PixelAnchorPoint {
   pxX: number;
   pxY: number;
@@ -93,6 +115,8 @@ interface PixelAnchorPoint {
   xPct: number;
   yPct: number;
   snappedToWall: boolean;
+  snapKind: AnchorSnapKind;
+  smartGuides: SmartGuideLine[];
 }
 
 function isSegmentDrawTool(
@@ -171,6 +195,7 @@ interface MapWorkspacePanelProps {
   stage2: Stage2SupplementPayload;
   stage3: Stage3SupplementPayload;
   currentUserId: string;
+  socket?: Socket | null;
   onRefresh: () => Promise<void>;
   onOpenCreatureSheet: (creatureId: string) => void;
 }
@@ -236,6 +261,7 @@ export function MapWorkspacePanel({
   stage2,
   stage3,
   currentUserId,
+  socket,
   onRefresh,
   onOpenCreatureSheet,
 }: MapWorkspacePanelProps) {
@@ -313,7 +339,25 @@ export function MapWorkspacePanel({
   const lastAutoFitKeyRef = useRef<string>('');
 
   const [wallAnchor, setWallAnchor] = useState<PixelAnchorPoint | null>(null);
+  const [chainOriginAnchor, setChainOriginAnchor] = useState<PixelAnchorPoint | null>(null);
   const [hoverAnchor, setHoverAnchor] = useState<PixelAnchorPoint | null>(null);
+
+  // Edge-Builder Construction Suite ("Jogos de Construção com Arestas")
+  const [edgeBuildMode, setEdgeBuildMode] = useState<EdgeBuildShapeMode>('chain');
+  const [edgeAngleStep, setEdgeAngleStep] = useState<EdgeAngleLockStep>(0);
+  const [edgeSnapEdges, setEdgeSnapEdges] = useState<boolean>(true);
+  const [edgeGridSnap, setEdgeGridSnap] = useState<EdgeGridSnapMode>('pixel');
+  const [undoWallBatches, setUndoWallBatches] = useState<string[][]>([]);
+
+  // Stage 4 Real-Time Map Pings & Teammate Token Drag Previews
+  const [isPingMode, setIsPingMode] = useState(false);
+  const [pingPullCamera, setPingPullCamera] = useState(false);
+  const [activePings, setActivePings] = useState<MapPingBroadcastPayload[]>([]);
+  const [remoteDrags, setRemoteDrags] = useState<
+    Record<string, TokenDragPreviewBroadcastPayload>
+  >({});
+  const lastDragEmitTsRef = useRef<number>(0);
+
   const [macroRevealTargetUid, setMacroRevealTargetUid] = useState<string>('all');
   const [macroRevealRadius, setMacroRevealRadius] = useState<number>(16);
 
@@ -381,7 +425,9 @@ export function MapWorkspacePanel({
     setCalOpacity(currentMap.gridStyle.opacity);
     setCalMeters(currentMap.metersPerCell);
     setWallAnchor(null);
+    setChainOriginAnchor(null);
     setHoverAnchor(null);
+    setUndoWallBatches([]);
     setMoveError(null);
     setPinnedOpenPinId(null);
     setPlacingCreatureId(null);
@@ -394,10 +440,75 @@ export function MapWorkspacePanel({
     if (nextMode === 'play') {
       setGmTool('select');
       setWallAnchor(null);
+      setChainOriginAnchor(null);
       setHoverAnchor(null);
       setPaintedCellsDraft([]);
+    } else {
+      setIsPingMode(false);
     }
   }, []);
+
+  const handleUndoLastEdgeBatch = useCallback(async () => {
+    if (!currentMap || undoWallBatches.length === 0) return;
+    const lastIds = undoWallBatches[undoWallBatches.length - 1];
+    if (!lastIds || lastIds.length === 0) return;
+    setUndoWallBatches((prev) => prev.slice(0, -1));
+    setWallAnchor(null);
+    setChainOriginAnchor(null);
+    await apiFetch(`/api/maps/${currentMap.id}/walls/delete-batch`, {
+      method: 'POST',
+      json: { wallIds: lastIds },
+    });
+    setSrStatusMessage('Última construção desfeita.');
+    await onRefresh();
+  }, [currentMap, undoWallBatches, onRefresh]);
+
+  // Real-time Socket.IO Map Pings & Sanitized Teammate Drag Previews
+  useEffect(() => {
+    if (!socket) return;
+
+    const onPinged = (ping: MapPingBroadcastPayload) => {
+      if (ping.adventureId !== adventureId) return;
+      setActivePings((prev) => [...prev.slice(-8), ping]);
+      window.setTimeout(() => {
+        setActivePings((prev) => prev.filter((p) => p.pingId !== ping.pingId));
+      }, 3300);
+
+      if (ping.focusCamera) {
+        setSelectedMapId(ping.mapId);
+        const targetMap = stage3.maps.find((m) => m.id === ping.mapId);
+        const vp = viewportRef.current;
+        if (targetMap && vp) {
+          const targetWorldX = (ping.xPct / 100) * targetMap.widthPx;
+          const targetWorldY = (ping.yPct / 100) * targetMap.heightPx;
+          setPan({
+            x: Math.round(vp.clientWidth / 2 - targetWorldX * zoom),
+            y: Math.round(vp.clientHeight / 2 - targetWorldY * zoom),
+          });
+        }
+      }
+    };
+
+    const onRemoteDrag = (drag: TokenDragPreviewBroadcastPayload) => {
+      if (drag.adventureId !== adventureId) return;
+      setRemoteDrags((prev) => {
+        const next = { ...prev };
+        if (!drag.active) {
+          delete next[drag.tokenId];
+        } else {
+          next[drag.tokenId] = drag;
+        }
+        return next;
+      });
+    };
+
+    socket.on('map:pinged', onPinged);
+    socket.on('token:drag-previewed', onRemoteDrag);
+    return () => {
+      socket.off('map:pinged', onPinged);
+      socket.off('token:drag-previewed', onRemoteDrag);
+    };
+  }, [socket, adventureId, stage3.maps, zoom]);
 
   // Fullscreen toggle + sync with native browser Fullscreen API & Escape key
   const toggleFullscreen = useCallback(async () => {
@@ -430,10 +541,35 @@ export function MapWorkspacePanel({
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (
+        isEditMode &&
+        (ev.ctrlKey || ev.metaKey) &&
+        ev.key.toLowerCase() === 'z' &&
+        undoWallBatches.length > 0 &&
+        !newMapOpen &&
+        !newPinCoords
+      ) {
+        ev.preventDefault();
+        void handleUndoLastEdgeBatch();
+        return;
+      }
+
+      if (ev.key === 'Enter' && wallAnchor) {
+        setWallAnchor(null);
+        setChainOriginAnchor(null);
+        setSrStatusMessage('Sequência de arestas finalizada.');
+        return;
+      }
+
       if (ev.key === 'Escape') {
         if (wallAnchor) {
           setWallAnchor(null);
-          setSrStatusMessage('Ponto inicial cancelado.');
+          setChainOriginAnchor(null);
+          setSrStatusMessage('Construção de aresta finalizada.');
+          return;
+        }
+        if (isPingMode) {
+          setIsPingMode(false);
           return;
         }
         if (placingCreatureId) {
@@ -459,7 +595,11 @@ export function MapWorkspacePanel({
     };
   }, [
     isFullscreen,
+    isEditMode,
+    undoWallBatches.length,
+    handleUndoLastEdgeBatch,
     wallAnchor,
+    isPingMode,
     placingCreatureId,
     hoveredPinId,
     pinnedOpenPinId,
@@ -920,62 +1060,248 @@ export function MapWorkspacePanel({
       let pxX = pt.pxX;
       let pxY = pt.pxY;
       let snappedToWall = false;
+      let snapKind: AnchorSnapKind = 'none';
+      const smartGuides: SmartGuideLine[] = [];
 
-      // Optional Shift helper: locks angle to 15° increments (e.g. 0°, 30°, 45°, 90°) at exact pixel length!
-      if (wallAnchor && shiftKey && isSegmentDrawTool(gmTool)) {
+      const isWallOrFence = gmTool === 'draw_wall' || gmTool === 'draw_passable_wall';
+      const effectiveShapeMode: EdgeBuildShapeMode = isWallOrFence ? edgeBuildMode : 'single';
+      const effectiveAngleStep: EdgeAngleLockStep =
+        effectiveShapeMode === 'rect'
+          ? 0
+          : edgeAngleStep > 0
+            ? edgeAngleStep
+            : shiftKey
+              ? 45
+              : 0;
+
+      // 1. Optional Grid Point Alignment (`corner` or `half` cell) unless holding Alt
+      if (
+        !altKey &&
+        currentMap.mapType === 'tactical' &&
+        isSegmentDrawTool(gmTool) &&
+        edgeGridSnap !== 'pixel'
+      ) {
+        const stepPx = edgeGridSnap === 'half' ? effectiveSizePx / 2 : effectiveSizePx;
+        pxX = Math.max(
+          0,
+          Math.min(
+            currentMap.widthPx,
+            Number(
+              (
+                effectiveOffX +
+                Math.round((pxX - effectiveOffX) / stepPx) * stepPx
+              ).toFixed(2)
+            )
+          )
+        );
+        pxY = Math.max(
+          0,
+          Math.min(
+            currentMap.heightPx,
+            Number(
+              (
+                effectiveOffY +
+                Math.round((pxY - effectiveOffY) / stepPx) * stepPx
+              ).toFixed(2)
+            )
+          )
+        );
+        snapKind = 'grid';
+      }
+
+      // 2. Angle Lock (`90°`, `45°`, `30°`, `15°`, or Shift = `45°`)
+      let lockedAngleRad: number | null = null;
+      if (!altKey && wallAnchor && effectiveAngleStep > 0 && isSegmentDrawTool(gmTool)) {
         const dx = pxX - wallAnchor.pxX;
         const dy = pxY - wallAnchor.pxY;
         const dist = Math.hypot(dx, dy);
         if (dist > 0.5) {
-          const stepRad = (15 * Math.PI) / 180;
-          const snappedRad = Math.round(Math.atan2(dy, dx) / stepRad) * stepRad;
+          const stepRad = (effectiveAngleStep * Math.PI) / 180;
+          lockedAngleRad = Math.round(Math.atan2(dy, dx) / stepRad) * stepRad;
           pxX = Math.max(
             0,
-            Math.min(currentMap.widthPx, Math.round(wallAnchor.pxX + Math.cos(snappedRad) * dist))
+            Math.min(
+              currentMap.widthPx,
+              Number((wallAnchor.pxX + Math.cos(lockedAngleRad) * dist).toFixed(2))
+            )
           );
           pxY = Math.max(
             0,
-            Math.min(currentMap.heightPx, Math.round(wallAnchor.pxY + Math.sin(snappedRad) * dist))
+            Math.min(
+              currentMap.heightPx,
+              Number((wallAnchor.pxY + Math.sin(lockedAngleRad) * dist).toFixed(2))
+            )
           );
         }
       }
 
-      // Gentle magnetic projection onto existing walls when placing a Door or Window (hold Alt for raw free pixel)
-      if (
-        (gmTool === 'draw_door' || gmTool === 'draw_window') &&
+      // 3. Magnetic Edge-Builder Connections: Close Polygon, Existing Vertices, Midpoints & T-Junction Edges!
+      const useEdgeMagnet =
         !altKey &&
-        currentMap.mapType === 'tactical'
-      ) {
-        const maxDistPx = 7 / Math.max(0.2, zoom);
-        let bestDist = maxDistPx;
-        let bestProjX = pxX;
-        let bestProjY = pxY;
+        currentMap.mapType === 'tactical' &&
+        isSegmentDrawTool(gmTool) &&
+        (edgeSnapEdges || gmTool === 'draw_door' || gmTool === 'draw_window');
 
-        for (const w of mapWalls) {
-          if (w.isDoor || w.wallKind === 'door' || w.wallKind === 'window') continue;
-          const wx1 = effectiveOffX + w.x1 * effectiveSizePx;
-          const wy1 = effectiveOffY + w.y1 * effectiveSizePx;
-          const wx2 = effectiveOffX + w.x2 * effectiveSizePx;
-          const wy2 = effectiveOffY + w.y2 * effectiveSizePx;
-          const dx = wx2 - wx1;
-          const dy = wy2 - wy1;
-          const lenSq = dx * dx + dy * dy;
-          if (lenSq <= 1e-6) continue;
-          const t = Math.max(0, Math.min(1, ((pxX - wx1) * dx + (pxY - wy1) * dy) / lenSq));
-          const projX = wx1 + t * dx;
-          const projY = wy1 + t * dy;
-          const dist = Math.hypot(pxX - projX, pxY - projY);
-          if (dist <= bestDist) {
-            bestDist = dist;
-            bestProjX = Number(projX.toFixed(2));
-            bestProjY = Number(projY.toFixed(2));
-            snappedToWall = true;
+      if (useEdgeMagnet) {
+        const vertexTolPx = 10 / Math.max(0.2, zoom);
+        const edgeTolPx = 8 / Math.max(0.2, zoom);
+
+        // 3A. Close Polyline Room Loop (`⬡ Fechar Polígono`)
+        if (
+          wallAnchor &&
+          chainOriginAnchor &&
+          Math.hypot(
+            wallAnchor.pxX - chainOriginAnchor.pxX,
+            wallAnchor.pxY - chainOriginAnchor.pxY
+          ) > 2 &&
+          Math.hypot(pt.pxX - chainOriginAnchor.pxX, pt.pxY - chainOriginAnchor.pxY) <=
+            vertexTolPx * 1.15
+        ) {
+          pxX = chainOriginAnchor.pxX;
+          pxY = chainOriginAnchor.pxY;
+          snapKind = 'close_loop';
+          snappedToWall = true;
+        }
+
+        // 3B. Existing Wall Vertices (`◆ Vértice conectado`) & Midpoints (`▲ Meio da aresta`)
+        if (snapKind !== 'close_loop' && edgeSnapEdges) {
+          let bestVertDist = vertexTolPx;
+          for (const w of mapWalls) {
+            const wx1 = effectiveOffX + w.x1 * effectiveSizePx;
+            const wy1 = effectiveOffY + w.y1 * effectiveSizePx;
+            const wx2 = effectiveOffX + w.x2 * effectiveSizePx;
+            const wy2 = effectiveOffY + w.y2 * effectiveSizePx;
+
+            for (const [vx, vy] of [
+              [wx1, wy1],
+              [wx2, wy2],
+            ] as const) {
+              const d = Math.hypot(pt.pxX - vx, pt.pxY - vy);
+              if (d <= bestVertDist) {
+                bestVertDist = d;
+                pxX = Number(vx.toFixed(2));
+                pxY = Number(vy.toFixed(2));
+                snapKind = 'vertex';
+                snappedToWall = true;
+              }
+            }
+          }
+
+          if (snapKind !== 'vertex') {
+            let bestMidDist = vertexTolPx * 0.82;
+            for (const w of mapWalls) {
+              const mx = effectiveOffX + ((w.x1 + w.x2) / 2) * effectiveSizePx;
+              const my = effectiveOffY + ((w.y1 + w.y2) / 2) * effectiveSizePx;
+              const d = Math.hypot(pt.pxX - mx, pt.pxY - my);
+              if (d <= bestMidDist) {
+                bestMidDist = d;
+                pxX = Number(mx.toFixed(2));
+                pxY = Number(my.toFixed(2));
+                snapKind = 'midpoint';
+                snappedToWall = true;
+              }
+            }
           }
         }
 
-        if (snappedToWall) {
-          pxX = bestProjX;
-          pxY = bestProjY;
+        // 3C. Existing Wall Edge Body / T-Junction Connection (`┬ Conectado na aresta`)
+        if (snapKind !== 'close_loop' && snapKind !== 'vertex' && snapKind !== 'midpoint') {
+          let bestEdgeDist = edgeTolPx;
+          let bestProjX = pxX;
+          let bestProjY = pxY;
+
+          for (const w of mapWalls) {
+            if (
+              (gmTool === 'draw_door' || gmTool === 'draw_window') &&
+              (w.isDoor || w.wallKind === 'door' || w.wallKind === 'window')
+            ) {
+              continue;
+            }
+            const wx1 = effectiveOffX + w.x1 * effectiveSizePx;
+            const wy1 = effectiveOffY + w.y1 * effectiveSizePx;
+            const wx2 = effectiveOffX + w.x2 * effectiveSizePx;
+            const wy2 = effectiveOffY + w.y2 * effectiveSizePx;
+            const dx = wx2 - wx1;
+            const dy = wy2 - wy1;
+            const lenSq = dx * dx + dy * dy;
+            if (lenSq <= 1e-6) continue;
+
+            // If locked to an angle from `wallAnchor`, compute exact ray-wall intersection first!
+            if (wallAnchor && lockedAngleRad !== null) {
+              const rx = Math.cos(lockedAngleRad);
+              const ry = Math.sin(lockedAngleRad);
+              const denom = rx * dy - ry * dx;
+              if (Math.abs(denom) > 1e-6) {
+                const u =
+                  ((wx1 - wallAnchor.pxX) * ry - (wy1 - wallAnchor.pxY) * rx) / -denom;
+                const tRay =
+                  ((wx1 - wallAnchor.pxX) * dy - (wy1 - wallAnchor.pxY) * dx) / denom;
+                if (u >= 0 && u <= 1 && tRay > 1) {
+                  const ix = wallAnchor.pxX + rx * tRay;
+                  const iy = wallAnchor.pxY + ry * tRay;
+                  const dRayHit = Math.hypot(pt.pxX - ix, pt.pxY - iy);
+                  if (dRayHit <= edgeTolPx * 1.4 && dRayHit <= bestEdgeDist * 1.4) {
+                    bestEdgeDist = dRayHit;
+                    bestProjX = Number(ix.toFixed(2));
+                    bestProjY = Number(iy.toFixed(2));
+                    snapKind = 'edge';
+                    snappedToWall = true;
+                    continue;
+                  }
+                }
+              }
+            }
+
+            const t = Math.max(0, Math.min(1, ((pxX - wx1) * dx + (pxY - wy1) * dy) / lenSq));
+            const projX = wx1 + t * dx;
+            const projY = wy1 + t * dy;
+            const dist = Math.hypot(pxX - projX, pxY - projY);
+            if (dist <= bestEdgeDist) {
+              bestEdgeDist = dist;
+              bestProjX = Number(projX.toFixed(2));
+              bestProjY = Number(projY.toFixed(2));
+              snapKind = 'edge';
+              snappedToWall = true;
+            }
+          }
+
+          if (snapKind === 'edge') {
+            pxX = bestProjX;
+            pxY = bestProjY;
+          }
+        }
+
+        // 3D. Orthogonal Smart Alignment Guides (aligns X or Y with nearby vertices!)
+        if (snapKind === 'none' && edgeSnapEdges && lockedAngleRad === null) {
+          const guideTolPx = 4.5 / Math.max(0.2, zoom);
+          let bestGx: { vx: number; vy: number; d: number } | null = null;
+          let bestGy: { vx: number; vy: number; d: number } | null = null;
+
+          for (const w of mapWalls) {
+            const pts = [
+              [effectiveOffX + w.x1 * effectiveSizePx, effectiveOffY + w.y1 * effectiveSizePx],
+              [effectiveOffX + w.x2 * effectiveSizePx, effectiveOffY + w.y2 * effectiveSizePx],
+            ] as const;
+            for (const [vx, vy] of pts) {
+              const dx = Math.abs(pxX - vx);
+              const dy = Math.abs(pxY - vy);
+              if (dx <= guideTolPx && (!bestGx || dx < bestGx.d)) {
+                bestGx = { vx, vy, d: dx };
+              }
+              if (dy <= guideTolPx && (!bestGy || dy < bestGy.d)) {
+                bestGy = { vx, vy, d: dy };
+              }
+            }
+          }
+
+          if (bestGx) {
+            pxX = Number(bestGx.vx.toFixed(2));
+            smartGuides.push({ x1: pxX, y1: bestGx.vy, x2: pxX, y2: pxY });
+          }
+          if (bestGy) {
+            pxY = Number(bestGy.vy.toFixed(2));
+            smartGuides.push({ x1: bestGy.vx, y1: pxY, x2: pxX, y2: pxY });
+          }
         }
       }
 
@@ -987,13 +1313,20 @@ export function MapWorkspacePanel({
         xPct: Number(Math.max(0, Math.min(100, (pxX / currentMap.widthPx) * 100)).toFixed(6)),
         yPct: Number(Math.max(0, Math.min(100, (pxY / currentMap.heightPx) * 100)).toFixed(6)),
         snappedToWall,
+        snapKind,
+        smartGuides,
       };
     },
     [
       clientPointToWorld,
       currentMap,
-      wallAnchor,
       gmTool,
+      edgeBuildMode,
+      edgeAngleStep,
+      edgeGridSnap,
+      edgeSnapEdges,
+      wallAnchor,
+      chainOriginAnchor,
       zoom,
       mapWalls,
       effectiveOffX,
@@ -1253,6 +1586,19 @@ export function MapWorkspacePanel({
 
     if (e.button !== 0) return;
 
+    // REAL-TIME MAP PING BEACON (Click in Ping Mode OR Shift+Click in Play Mode!)
+    if (socket && (isPingMode || (!isEditMode && e.shiftKey && !placingCreatureId))) {
+      socket.emit('map:ping', {
+        adventureId,
+        mapId: currentMap.id,
+        xPct: pt.xPct,
+        yPct: pt.yPct,
+        focusCamera: isGm && pingPullCamera,
+      });
+      setSrStatusMessage('Sinalizador enviado no mapa.');
+      return;
+    }
+
     // INTERACTIVE TOKEN PLACEMENT / REPOSITIONING CLICK ON GRID!
     if (placingCreatureId && currentMap.mapType === 'tactical') {
       const placingCreature = workspace.creatures.find((c) => c.id === placingCreatureId);
@@ -1320,13 +1666,54 @@ export function MapWorkspacePanel({
       if (currentMap.mapType === 'tactical' && isSegmentDrawTool(gmTool)) {
         const anchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
         if (!anchor) return;
+        const isWallOrFence = gmTool === 'draw_wall' || gmTool === 'draw_passable_wall';
+        const effectiveShapeMode: EdgeBuildShapeMode = isWallOrFence ? edgeBuildMode : 'single';
+        const wallKind = toolToWallKind(gmTool);
+
         if (!wallAnchor) {
           setWallAnchor(anchor);
+          setChainOriginAnchor(anchor);
           setHoverAnchor(anchor);
         } else {
+          const dx = Math.abs(anchor.pxX - wallAnchor.pxX);
+          const dy = Math.abs(anchor.pxY - wallAnchor.pxY);
+
+          if (effectiveShapeMode === 'rect') {
+            if (dx >= 2 && dy >= 2) {
+              const x1 = wallAnchor.exactCellX;
+              const y1 = wallAnchor.exactCellY;
+              const x2 = anchor.exactCellX;
+              const y2 = anchor.exactCellY;
+              void apiFetch<{ ok: boolean; wallIds: string[] }>(
+                `/api/maps/${currentMap.id}/walls/batch`,
+                {
+                  method: 'POST',
+                  json: {
+                    segments: [
+                      { wallKind, x1, y1, x2, y2: y1 },
+                      { wallKind, x1: x2, y1, x2, y2 },
+                      { wallKind, x1: x2, y1: y2, x2: x1, y2 },
+                      { wallKind, x1, y1: y2, x2: x1, y2: y1 },
+                    ],
+                  },
+                }
+              ).then((res) => {
+                if (res.wallIds?.length) {
+                  setUndoWallBatches((prev) => [...prev.slice(-24), res.wallIds]);
+                }
+                return onRefresh();
+              });
+            }
+            setWallAnchor(null);
+            setChainOriginAnchor(null);
+            return;
+          }
+
           if (Math.hypot(anchor.pxX - wallAnchor.pxX, anchor.pxY - wallAnchor.pxY) >= 1) {
-            const wallKind = toolToWallKind(gmTool);
-            void apiFetch(`/api/maps/${currentMap.id}/walls`, {
+            const closingLoop = anchor.snapKind === 'close_loop';
+            const continueChain = effectiveShapeMode === 'chain' && !closingLoop;
+
+            void apiFetch<{ id: string }>(`/api/maps/${currentMap.id}/walls`, {
               method: 'POST',
               json: {
                 wallKind,
@@ -1339,9 +1726,25 @@ export function MapWorkspacePanel({
                 isDoor: wallKind === 'door',
                 isOpen: false,
               },
-            }).then(() => onRefresh());
+            }).then((res) => {
+              if (res?.id) {
+                setUndoWallBatches((prev) => [...prev.slice(-24), [res.id]]);
+              }
+              return onRefresh();
+            });
+
+            if (continueChain) {
+              setWallAnchor(anchor);
+              setHoverAnchor(anchor);
+            } else {
+              setWallAnchor(null);
+              setChainOriginAnchor(null);
+            }
+          } else {
+            // Clicking the exact same anchor finishes a polyline chain cleanly
+            setWallAnchor(null);
+            setChainOriginAnchor(null);
           }
-          setWallAnchor(null);
         }
         return;
       }
@@ -1513,6 +1916,19 @@ export function MapWorkspacePanel({
       const snapX = tok.sizeFootprint < 1 ? Math.floor(pt.rawCellX * 2) / 2 : pt.cellX;
       const snapY = tok.sizeFootprint < 1 ? Math.floor(pt.rawCellY * 2) / 2 : pt.cellY;
       setDraggingToken({ tokenId: tok.id, previewX: snapX, previewY: snapY });
+
+      const now = performance.now();
+      if (socket && currentMap && now - lastDragEmitTsRef.current >= 60) {
+        lastDragEmitTsRef.current = now;
+        socket.emit('token:drag-preview', {
+          adventureId,
+          mapId: currentMap.id,
+          tokenId: tok.id,
+          xCell: snapX,
+          yCell: snapY,
+          active: true,
+        });
+      }
     }
   }
 
@@ -1530,6 +1946,16 @@ export function MapWorkspacePanel({
       const tok = rawMapTokens.find((t) => t.id === draggingToken.tokenId);
       const { previewX, previewY } = draggingToken;
       setDraggingToken(null);
+      if (socket && currentMap) {
+        socket.emit('token:drag-preview', {
+          adventureId,
+          mapId: currentMap.id,
+          tokenId: draggingToken.tokenId,
+          xCell: previewX,
+          yCell: previewY,
+          active: false,
+        });
+      }
       if (tok && (previewX !== tok.xCell || previewY !== tok.yCell)) {
         void commitTokenMove(tok, previewX, previewY, e.altKey);
       }
@@ -1975,8 +2401,34 @@ export function MapWorkspacePanel({
 
             {!isGm && currentMap.mapType === 'tactical' && (
               <span style={{ color: 'var(--fg-muted)' }}>
-                Selecione seu token para ver o alcance verde e arraste (ou clique na célula) para mover.
+                Selecione seu token p/ mover (ou use Sinalizar / Shift+Clique p/ apontar no mapa).
               </span>
+            )}
+
+            {/* Real-Time Map Beacon Ping Controls (Both GM & Players, Desktop & Mobile!) */}
+            <button
+              type="button"
+              aria-pressed={isPingMode}
+              onClick={() => setIsPingMode((v) => !v)}
+              className="rpg-tool-btn border"
+              style={{
+                borderColor: isPingMode ? 'var(--accent-amber)' : 'var(--border-subtle)',
+              }}
+              title="Ativar modo Sinalizador (ou segure Shift + Clique no mapa para apontar um local p/ todos)"
+            >
+              <Radio size={13} aria-hidden="true" />
+              <span>Sinalizar (Ping)</span>
+            </button>
+
+            {isGm && isPingMode && (
+              <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-inset)' }}>
+                <input
+                  type="checkbox"
+                  checked={pingPullCamera}
+                  onChange={(e) => setPingPullCamera(e.target.checked)}
+                />
+                <span className="font-semibold">Focar câmera da mesa</span>
+              </label>
             )}
           </div>
 
@@ -2262,35 +2714,170 @@ export function MapWorkspacePanel({
             )}
 
             {currentMap.mapType === 'tactical' && isSegmentDrawTool(gmTool) && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold font-mono-tabular" style={{ color: 'var(--fg-primary)' }}>
-                  {wallAnchor
-                    ? (() => {
-                        const dxPx = (hoverAnchor?.pxX ?? wallAnchor.pxX) - wallAnchor.pxX;
-                        const dyPx = (hoverAnchor?.pxY ?? wallAnchor.pxY) - wallAnchor.pxY;
-                        const lenPx = Math.round(Math.hypot(dxPx, dyPx));
-                        const angleDeg =
-                          lenPx > 0
-                            ? Math.round(((Math.atan2(-dyPx, dxPx) * 180) / Math.PI + 360) % 360)
-                            : 0;
-                        const lenMeters = (
-                          (Math.hypot(dxPx, dyPx) / effectiveSizePx) *
-                          currentMap.metersPerCell
-                        ).toFixed(2);
-                        return `1º Ponto (${Math.round(wallAnchor.pxX)}, ${Math.round(wallAnchor.pxY)})px → ${lenPx}px • ${angleDeg}° (${lenMeters}m) — clique p/ concluir (Shift trava 15°)`;
-                      })()
-                    : `Fixação 1px livre${hoverAnchor ? ` (${Math.round(hoverAnchor.pxX)}, ${Math.round(hoverAnchor.pxY)})px` : ''}${hoverAnchor?.snappedToWall ? ' • Na parede (Alt p/ livre)' : ''} — clique p/ iniciar`}
-                </span>
-                {wallAnchor && (
+              <div
+                className="w-full rounded-xl border p-2 flex flex-wrap items-center justify-between gap-2"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* 1. Shape / Chain Mode (Walls & Passable Fences) */}
+                  {(gmTool === 'draw_wall' || gmTool === 'draw_passable_wall') && (
+                    <div
+                      role="group"
+                      aria-label="Modo de traçado de arestas"
+                      className="inline-flex rounded-lg border p-0.5"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={edgeBuildMode === 'chain'}
+                        onClick={() => {
+                          setWallAnchor(null);
+                          setChainOriginAnchor(null);
+                          setEdgeBuildMode('chain');
+                        }}
+                        className="px-2 py-1 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background:
+                            edgeBuildMode === 'chain' ? 'var(--accent-amber)' : 'transparent',
+                          color:
+                            edgeBuildMode === 'chain'
+                              ? 'var(--accent-amber-fg)'
+                              : 'var(--fg-secondary)',
+                        }}
+                        title="Construção contínua em cadeia (feche no 1º vértice ou aperte Esc/Enter p/ finalizar)"
+                      >
+                        <Link2 size={12} aria-hidden="true" />
+                        <span>Polilinha</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={edgeBuildMode === 'rect'}
+                        onClick={() => {
+                          setWallAnchor(null);
+                          setChainOriginAnchor(null);
+                          setEdgeBuildMode('rect');
+                        }}
+                        className="px-2 py-1 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background:
+                            edgeBuildMode === 'rect' ? 'var(--accent-amber)' : 'transparent',
+                          color:
+                            edgeBuildMode === 'rect'
+                              ? 'var(--accent-amber-fg)'
+                              : 'var(--fg-secondary)',
+                        }}
+                        title="Construir cômodo ou cercado fechado de 4 arestas em 2 cliques"
+                      >
+                        <Square size={12} aria-hidden="true" />
+                        <span>Cômodo (4 Arestas)</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={edgeBuildMode === 'single'}
+                        onClick={() => {
+                          setWallAnchor(null);
+                          setChainOriginAnchor(null);
+                          setEdgeBuildMode('single');
+                        }}
+                        className="px-2 py-1 rounded-md font-semibold cursor-pointer"
+                        style={{
+                          background:
+                            edgeBuildMode === 'single' ? 'var(--accent-amber)' : 'transparent',
+                          color:
+                            edgeBuildMode === 'single'
+                              ? 'var(--accent-amber-fg)'
+                              : 'var(--fg-secondary)',
+                        }}
+                        title="Desenhar uma única aresta por vez"
+                      >
+                        Único
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 2. Angle Snap Lock (`Livre | 90° | 45° | 30° | 15°`) */}
+                  <label className="flex items-center gap-1">
+                    <span style={{ color: 'var(--fg-muted)' }}>Trava Angular:</span>
+                    <select
+                      aria-label="Trava de ângulo da aresta"
+                      value={edgeAngleStep}
+                      onChange={(e) =>
+                        setEdgeAngleStep(Number(e.target.value) as EdgeAngleLockStep)
+                      }
+                      className="px-2 py-1 rounded-lg border font-semibold font-mono-tabular"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <option value={0}>Livre (Shift = 45°)</option>
+                      <option value={90}>A cada 90° (Orto)</option>
+                      <option value={45}>A cada 45°</option>
+                      <option value={30}>A cada 30°</option>
+                      <option value={15}>A cada 15°</option>
+                    </select>
+                  </label>
+
+                  {/* 3. Vertex, Midpoint & Edge Connection Magnet */}
                   <button
                     type="button"
-                    onClick={() => setWallAnchor(null)}
-                    className="px-2 py-0.5 rounded-lg border font-semibold cursor-pointer"
-                    style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-elevated)' }}
+                    aria-pressed={edgeSnapEdges}
+                    onClick={() => setEdgeSnapEdges((v) => !v)}
+                    className="rpg-tool-btn border !py-1"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                    title="Conectar automaticamente em vértices (◆), meio de aresta (▲), junções em T (┬) e guias ortogonais (segure Alt p/ ignorar)"
                   >
-                    Cancelar (Esc)
+                    <Magnet size={13} aria-hidden="true" />
+                    <span>Conectar Arestas</span>
                   </button>
-                )}
+
+                  {/* 4. Grid Point Alignment (`1px Livre | Cantos | Meio & Cantos`) */}
+                  <label className="flex items-center gap-1">
+                    <span style={{ color: 'var(--fg-muted)' }}>Fixação:</span>
+                    <select
+                      aria-label="Modo de fixação no grid"
+                      value={edgeGridSnap}
+                      onChange={(e) => setEdgeGridSnap(e.target.value as EdgeGridSnapMode)}
+                      className="px-2 py-1 rounded-lg border font-semibold"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <option value="pixel">1px Livre (Imagem)</option>
+                      <option value="corner">Cantos do Grid</option>
+                      <option value="half">Cantos &amp; Meio (½)</option>
+                    </select>
+                  </label>
+                </div>
+
+                {/* Live Coordinates + Undo + Finish Chain Controls */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {undoWallBatches.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleUndoLastEdgeBatch()}
+                      className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-surface)' }}
+                      title="Desfazer última parede/cômodo construído (Ctrl+Z)"
+                    >
+                      <Undo2 size={12} aria-hidden="true" />
+                      <span>Desfazer</span>
+                    </button>
+                  )}
+
+                  {wallAnchor && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWallAnchor(null);
+                        setChainOriginAnchor(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg border font-bold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--accent-amber)',
+                        background: 'var(--accent-amber-soft)',
+                        color: 'var(--accent-amber)',
+                      }}
+                    >
+                      Finalizar (Esc/Enter)
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2439,7 +3026,8 @@ export function MapWorkspacePanel({
             if (wallAnchor) {
               e.preventDefault();
               setWallAnchor(null);
-              setSrStatusMessage('Ponto inicial cancelado.');
+              setChainOriginAnchor(null);
+              setSrStatusMessage('Sequência de arestas finalizada.');
             }
           }}
           className="relative rounded-2xl border overflow-hidden select-none flex-1"
@@ -2450,11 +3038,12 @@ export function MapWorkspacePanel({
             borderColor: isEditMode ? 'var(--accent-amber)' : 'var(--border-strong)',
             touchAction: 'none',
             overscrollBehavior: 'contain',
-            cursor: placingCreatureId
-              ? 'crosshair'
-              : !isEditMode || gmTool === 'select'
-                ? 'grab'
-                : 'crosshair',
+            cursor:
+              placingCreatureId || isPingMode
+                ? 'crosshair'
+                : !isEditMode || gmTool === 'select'
+                  ? 'grab'
+                  : 'crosshair',
           }}
         >
           {/* Transformed World Plane */}
@@ -2477,6 +3066,7 @@ export function MapWorkspacePanel({
               <img
                 src={currentMap.imageUrl}
                 alt={currentMap.name}
+                fetchPriority="high"
                 draggable={false}
                 style={{
                   position: 'absolute',
@@ -3094,103 +3684,207 @@ export function MapWorkspacePanel({
                               : '#f87171';
                       const anchorR = Math.max(4.5, 5.5 / Math.min(1, zoom));
                       const crossSpan = Math.max(9, 11 / Math.min(1, zoom));
+                      const isRectRoom =
+                        (gmTool === 'draw_wall' || gmTool === 'draw_passable_wall') &&
+                        edgeBuildMode === 'rect';
+                      const activePt = hoverAnchor ?? wallAnchor;
+                      const snapRingColor =
+                        activePt?.snapKind === 'close_loop'
+                          ? '#34d399'
+                          : activePt?.snapKind === 'vertex'
+                            ? '#facc15'
+                            : activePt?.snapKind === 'midpoint'
+                              ? '#c084fc'
+                              : activePt?.snapKind === 'edge'
+                                ? '#38bdf8'
+                                : previewColor;
 
-                      if (!wallAnchor && hoverAnchor) {
-                        return (
-                          <g>
+                      return (
+                        <g>
+                          {/* Smart Orthogonal Alignment Guides */}
+                          {activePt?.smartGuides.map((g, idx) => (
                             <line
-                              x1={hoverAnchor.pxX - crossSpan}
-                              y1={hoverAnchor.pxY}
-                              x2={hoverAnchor.pxX + crossSpan}
-                              y2={hoverAnchor.pxY}
-                              stroke={previewColor}
-                              strokeWidth={Math.max(1.5, 1.8 / Math.min(1, zoom))}
+                              key={`sg-${idx}`}
+                              x1={g.x1}
+                              y1={g.y1}
+                              x2={g.x2}
+                              y2={g.y2}
+                              stroke="#38bdf8"
+                              strokeOpacity={0.85}
+                              strokeDasharray="4 4"
+                              strokeWidth={Math.max(1.3, 1.6 / Math.min(1, zoom))}
                             />
-                            <line
-                              x1={hoverAnchor.pxX}
-                              y1={hoverAnchor.pxY - crossSpan}
-                              x2={hoverAnchor.pxX}
-                              y2={hoverAnchor.pxY + crossSpan}
-                              stroke={previewColor}
-                              strokeWidth={Math.max(1.5, 1.8 / Math.min(1, zoom))}
-                            />
-                            <circle
-                              cx={hoverAnchor.pxX}
-                              cy={hoverAnchor.pxY}
-                              r={anchorR}
-                              fill="rgba(15, 23, 42, 0.85)"
-                              stroke={previewColor}
-                              strokeWidth={Math.max(2, 2.4 / Math.min(1, zoom))}
-                            />
-                          </g>
-                        );
-                      }
+                          ))}
 
-                      if (wallAnchor) {
-                        const endPt = hoverAnchor ?? wallAnchor;
-                        return (
-                          <g>
-                            {/* Backing contrast glow */}
-                            <line
-                              x1={wallAnchor.pxX}
-                              y1={wallAnchor.pxY}
-                              x2={endPt.pxX}
-                              y2={endPt.pxY}
-                              stroke="rgba(15, 23, 42, 0.85)"
-                              strokeWidth={Math.max(7, 8 / Math.min(1, zoom))}
-                              strokeLinecap="round"
-                            />
-                            {/* Entity-styled live preview stroke */}
-                            <line
-                              x1={wallAnchor.pxX}
-                              y1={wallAnchor.pxY}
-                              x2={endPt.pxX}
-                              y2={endPt.pxY}
-                              stroke={previewColor}
-                              strokeWidth={Math.max(4.2, 5 / Math.min(1, zoom))}
-                              strokeDasharray={
-                                gmTool === 'draw_passable_wall'
-                                  ? '7 5'
-                                  : gmTool === 'draw_door'
-                                    ? '10 4'
-                                    : undefined
-                              }
-                              strokeLinecap="round"
-                            />
-                            {gmTool === 'draw_window' && (
-                              <line
-                                x1={wallAnchor.pxX}
-                                y1={wallAnchor.pxY}
-                                x2={endPt.pxX}
-                                y2={endPt.pxY}
-                                stroke="#e0f2fe"
-                                strokeWidth={Math.max(1.6, 2 / Math.min(1, zoom))}
-                                strokeDasharray="5 5"
-                                strokeLinecap="round"
+                          {/* Highlight Chain Origin Vertex so Closing a Room Polygon is Obvious */}
+                          {wallAnchor &&
+                            chainOriginAnchor &&
+                            !isRectRoom &&
+                            (wallAnchor.pxX !== chainOriginAnchor.pxX ||
+                              wallAnchor.pxY !== chainOriginAnchor.pxY) && (
+                              <circle
+                                cx={chainOriginAnchor.pxX}
+                                cy={chainOriginAnchor.pxY}
+                                r={anchorR * 1.45}
+                                fill="rgba(52, 211, 153, 0.16)"
+                                stroke="#34d399"
+                                strokeDasharray="3 2"
+                                strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
                               />
                             )}
-                            {/* Start & End 1px Anchor Nodes */}
-                            <circle
-                              cx={wallAnchor.pxX}
-                              cy={wallAnchor.pxY}
-                              r={anchorR}
-                              fill="#0f172a"
-                              stroke={previewColor}
-                              strokeWidth={Math.max(2.2, 2.6 / Math.min(1, zoom))}
-                            />
-                            <circle
-                              cx={endPt.pxX}
-                              cy={endPt.pxY}
-                              r={anchorR}
-                              fill={previewColor}
-                              stroke="#0f172a"
-                              strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
-                            />
-                          </g>
-                        );
-                      }
 
-                      return null;
+                          {!wallAnchor && hoverAnchor && (
+                            <>
+                              <line
+                                x1={hoverAnchor.pxX - crossSpan}
+                                y1={hoverAnchor.pxY}
+                                x2={hoverAnchor.pxX + crossSpan}
+                                y2={hoverAnchor.pxY}
+                                stroke={snapRingColor}
+                                strokeWidth={Math.max(1.5, 1.8 / Math.min(1, zoom))}
+                              />
+                              <line
+                                x1={hoverAnchor.pxX}
+                                y1={hoverAnchor.pxY - crossSpan}
+                                x2={hoverAnchor.pxX}
+                                y2={hoverAnchor.pxY + crossSpan}
+                                stroke={snapRingColor}
+                                strokeWidth={Math.max(1.5, 1.8 / Math.min(1, zoom))}
+                              />
+                              <circle
+                                cx={hoverAnchor.pxX}
+                                cy={hoverAnchor.pxY}
+                                r={
+                                  hoverAnchor.snapKind !== 'none' && hoverAnchor.snapKind !== 'grid'
+                                    ? anchorR * 1.35
+                                    : anchorR
+                                }
+                                fill="rgba(15, 23, 42, 0.85)"
+                                stroke={snapRingColor}
+                                strokeWidth={Math.max(2.2, 2.6 / Math.min(1, zoom))}
+                              />
+                            </>
+                          )}
+
+                          {wallAnchor &&
+                            (() => {
+                              const endPt = hoverAnchor ?? wallAnchor;
+                              if (isRectRoom) {
+                                const rx = Math.min(wallAnchor.pxX, endPt.pxX);
+                                const ry = Math.min(wallAnchor.pxY, endPt.pxY);
+                                const rw = Math.abs(endPt.pxX - wallAnchor.pxX);
+                                const rh = Math.abs(endPt.pxY - wallAnchor.pxY);
+                                return (
+                                  <>
+                                    <rect
+                                      x={rx}
+                                      y={ry}
+                                      width={rw}
+                                      height={rh}
+                                      fill={
+                                        gmTool === 'draw_passable_wall'
+                                          ? 'rgba(163, 230, 53, 0.08)'
+                                          : 'rgba(248, 113, 113, 0.08)'
+                                      }
+                                      stroke="rgba(15, 23, 42, 0.85)"
+                                      strokeWidth={Math.max(7, 8 / Math.min(1, zoom))}
+                                    />
+                                    <rect
+                                      x={rx}
+                                      y={ry}
+                                      width={rw}
+                                      height={rh}
+                                      fill="none"
+                                      stroke={previewColor}
+                                      strokeWidth={Math.max(4.2, 5 / Math.min(1, zoom))}
+                                      strokeDasharray={
+                                        gmTool === 'draw_passable_wall' ? '7 5' : undefined
+                                      }
+                                    />
+                                    <circle
+                                      cx={wallAnchor.pxX}
+                                      cy={wallAnchor.pxY}
+                                      r={anchorR}
+                                      fill="#0f172a"
+                                      stroke={previewColor}
+                                      strokeWidth={2.2}
+                                    />
+                                    <circle
+                                      cx={endPt.pxX}
+                                      cy={endPt.pxY}
+                                      r={anchorR * 1.2}
+                                      fill={snapRingColor}
+                                      stroke="#0f172a"
+                                      strokeWidth={2}
+                                    />
+                                  </>
+                                );
+                              }
+
+                              return (
+                                <>
+                                  <line
+                                    x1={wallAnchor.pxX}
+                                    y1={wallAnchor.pxY}
+                                    x2={endPt.pxX}
+                                    y2={endPt.pxY}
+                                    stroke="rgba(15, 23, 42, 0.85)"
+                                    strokeWidth={Math.max(7, 8 / Math.min(1, zoom))}
+                                    strokeLinecap="round"
+                                  />
+                                  <line
+                                    x1={wallAnchor.pxX}
+                                    y1={wallAnchor.pxY}
+                                    x2={endPt.pxX}
+                                    y2={endPt.pxY}
+                                    stroke={previewColor}
+                                    strokeWidth={Math.max(4.2, 5 / Math.min(1, zoom))}
+                                    strokeDasharray={
+                                      gmTool === 'draw_passable_wall'
+                                        ? '7 5'
+                                        : gmTool === 'draw_door'
+                                          ? '10 4'
+                                          : undefined
+                                    }
+                                    strokeLinecap="round"
+                                  />
+                                  {gmTool === 'draw_window' && (
+                                    <line
+                                      x1={wallAnchor.pxX}
+                                      y1={wallAnchor.pxY}
+                                      x2={endPt.pxX}
+                                      y2={endPt.pxY}
+                                      stroke="#e0f2fe"
+                                      strokeWidth={Math.max(1.6, 2 / Math.min(1, zoom))}
+                                      strokeDasharray="5 5"
+                                      strokeLinecap="round"
+                                    />
+                                  )}
+                                  <circle
+                                    cx={wallAnchor.pxX}
+                                    cy={wallAnchor.pxY}
+                                    r={anchorR}
+                                    fill="#0f172a"
+                                    stroke={previewColor}
+                                    strokeWidth={Math.max(2.2, 2.6 / Math.min(1, zoom))}
+                                  />
+                                  <circle
+                                    cx={endPt.pxX}
+                                    cy={endPt.pxY}
+                                    r={
+                                      endPt.snapKind !== 'none' && endPt.snapKind !== 'grid'
+                                        ? anchorR * 1.35
+                                        : anchorR
+                                    }
+                                    fill={snapRingColor}
+                                    stroke="#0f172a"
+                                    strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                                  />
+                                </>
+                              );
+                            })()}
+                        </g>
+                      );
                     })()}
 
                   {/* Fixed Light Live Radius Preview (`add_light`) */}
@@ -3298,7 +3992,7 @@ export function MapWorkspacePanel({
                             </div>
                           )}
 
-                        {/* Crisp Floating Pixel & Angle Readout Badge */}
+                        {/* Crisp Floating Pixel, Angle & Edge-Snap Readout Badge */}
                         <div
                           aria-hidden="true"
                           className="px-2 py-0.5 rounded-md border font-mono-tabular font-bold text-[10px] whitespace-nowrap shadow-lg"
@@ -3311,13 +4005,46 @@ export function MapWorkspacePanel({
                             zIndex: 38,
                             pointerEvents: 'none',
                             background: 'rgba(15, 23, 42, 0.92)',
-                            borderColor: endPt.snappedToWall ? '#38bdf8' : 'var(--accent-amber)',
+                            borderColor:
+                              endPt.snapKind === 'close_loop'
+                                ? '#34d399'
+                                : endPt.snappedToWall
+                                  ? '#38bdf8'
+                                  : 'var(--accent-amber)',
                             color: '#f8fafc',
                           }}
                         >
-                          {wallAnchor
-                            ? `${lenPx}px • ${angleDeg}° (${lenMeters}m)`
-                            : `(${Math.round(endPt.pxX)}, ${Math.round(endPt.pxY)})px${endPt.snappedToWall ? ' • Na parede' : ''}`}
+                          {(() => {
+                            const snapTag =
+                              endPt.snapKind === 'close_loop'
+                                ? ' • ⬡ Fechar polígono'
+                                : endPt.snapKind === 'vertex'
+                                  ? ' • ◆ Vértice'
+                                  : endPt.snapKind === 'midpoint'
+                                    ? ' • ▲ Meio'
+                                    : endPt.snapKind === 'edge'
+                                      ? ' • ┬ Na aresta'
+                                      : '';
+                            const isRect =
+                              (gmTool === 'draw_wall' || gmTool === 'draw_passable_wall') &&
+                              edgeBuildMode === 'rect';
+                            if (wallAnchor && isRect) {
+                              const wPx = Math.round(Math.abs(dxPx));
+                              const hPx = Math.round(Math.abs(dyPx));
+                              const wM = (
+                                (Math.abs(dxPx) / effectiveSizePx) *
+                                currentMap.metersPerCell
+                              ).toFixed(1);
+                              const hM = (
+                                (Math.abs(dyPx) / effectiveSizePx) *
+                                currentMap.metersPerCell
+                              ).toFixed(1);
+                              return `Cômodo ${wPx}×${hPx}px (${wM}×${hM}m)${snapTag}`;
+                            }
+                            return wallAnchor
+                              ? `${lenPx}px • ${angleDeg}° (${lenMeters}m)${snapTag}`
+                              : `(${Math.round(endPt.pxX)}, ${Math.round(endPt.pxY)})px${snapTag}`;
+                          })()}
                         </div>
                       </>
                     );
@@ -3368,6 +4095,104 @@ export function MapWorkspacePanel({
                   })()}
               </>
             )}
+
+            {/* ==============================================================
+                STAGE 4 REAL-TIME TEAMMATE DRAG GHOSTS & MAP BEACON PINGS
+               ============================================================== */}
+            {currentMap.mapType === 'tactical' &&
+              Object.values(remoteDrags)
+                .filter((d) => d.mapId === currentMap.id)
+                .map((drag) => {
+                  const tok = rawMapTokens.find((t) => t.id === drag.tokenId);
+                  if (!tok) return null;
+                  const pxSize = Math.max(24, tok.sizeFootprint * effectiveSizePx - 4);
+                  const leftPx = effectiveOffX + drag.xCell * effectiveSizePx + 2;
+                  const topPx = effectiveOffY + drag.yCell * effectiveSizePx + 2;
+                  return (
+                    <div
+                      key={`remote-drag-${drag.tokenId}`}
+                      aria-hidden="true"
+                      className="rounded-full flex items-center justify-center font-bold"
+                      style={{
+                        position: 'absolute',
+                        left: `${leftPx}px`,
+                        top: `${topPx}px`,
+                        width: `${pxSize}px`,
+                        height: `${pxSize}px`,
+                        zIndex: 34,
+                        pointerEvents: 'none',
+                        border: '3px dashed #38bdf8',
+                        background: 'rgba(14, 165, 233, 0.24)',
+                        boxShadow: '0 0 16px rgba(56, 189, 248, 0.6)',
+                      }}
+                    >
+                      <span
+                        className="px-1.5 py-0.5 rounded font-bold text-[10px] whitespace-nowrap"
+                        style={{
+                          position: 'absolute',
+                          top: '-22px',
+                          background: '#0c4a6e',
+                          color: '#e0f2fe',
+                          border: '1px solid #38bdf8',
+                          transform: `scale(${pinInvScale})`,
+                        }}
+                      >
+                        {drag.senderName} movendo...
+                      </span>
+                    </div>
+                  );
+                })}
+
+            {activePings
+              .filter((p) => p.mapId === currentMap.id)
+              .map((ping) => {
+                const pxX = (ping.xPct / 100) * currentMap.widthPx;
+                const pxY = (ping.yPct / 100) * currentMap.heightPx;
+                return (
+                  <div
+                    key={ping.pingId}
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      left: `${pxX}px`,
+                      top: `${pxY}px`,
+                      width: '14px',
+                      height: '14px',
+                      transform: `translate(-50%, -50%) scale(${pinInvScale})`,
+                      zIndex: 41,
+                      pointerEvents: 'none',
+                      ['--ping-color' as string]: ping.color,
+                    }}
+                  >
+                    <div className="rpg-map-ping-ring" />
+                    <div className="rpg-map-ping-ring rpg-map-ping-ring-delayed" />
+                    <div
+                      style={{
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '9999px',
+                        background: ping.color,
+                        border: '2px solid #0f172a',
+                        boxShadow: `0 0 14px ${ping.color}`,
+                      }}
+                    />
+                    <span
+                      className="px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap shadow-lg"
+                      style={{
+                        position: 'absolute',
+                        left: '50%',
+                        top: '-26px',
+                        transform: 'translateX(-50%)',
+                        background: 'rgba(15, 23, 42, 0.92)',
+                        color: '#f8fafc',
+                        border: `1px solid ${ping.color}`,
+                      }}
+                    >
+                      📡 {ping.senderName}
+                    </span>
+                  </div>
+                );
+              })}
           </div>
 
           {/* ================================================================
