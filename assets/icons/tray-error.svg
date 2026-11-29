@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Bold High-Contrast Silhouette for 16px-32px Windows 11 System Tray (ERROR) -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#131722" stroke="#7F1D1D" stroke-width="2.5" />
+
+  <!-- Tactical Desk Bar -->
+  <path d="M12 43 H52 L57 52 H7 L12 43 Z" fill="#334155" />
+  <rect x="7" y="51" width="50" height="5" rx="2" fill="#EF4444" />
+
+  <!-- Faceted d20 -->
+  <polygon points="32,8 50,19 50,39 32,48 14,39 14,19" fill="#B91C1C" stroke="#FECACA" stroke-width="2.5" stroke-linejoin="round" />
+  <polygon points="21,22 43,22 32,40" fill="#F87171" stroke="#131722" stroke-width="1.8" stroke-linejoin="round" />
+
+  <!-- Status Badge: Error (Crimson) -->
+  <circle cx="50" cy="50" r="10" fill="#0B0F17" />
+  <circle cx="50" cy="50" r="7.5" fill="#EF4444" />
+</svg>

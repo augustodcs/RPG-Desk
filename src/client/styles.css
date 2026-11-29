@@ -1,0 +1,190 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   RPG Desk Design System — "Mesa Tática & Grimório Moderno"
+   Obsidiana & Luz de Tocha (Dark) / Pergaminho Tático (Light)
+   ========================================================================== */
+
+:root {
+  /* Raw Light Tokens (Pergaminho Tático) */
+  --bg-canvas-light: #f4efe4;
+  --bg-surface-light: #fbf8f1;
+  --bg-elevated-light: #efe8d8;
+  --bg-inset-light: #e7decb;
+  --border-subtle-light: #d3c7b0;
+  --border-strong-light: #b8a688;
+  --fg-primary-light: #1c1917;
+  --fg-secondary-light: #575046;
+  --fg-muted-light: #786f61;
+  --accent-amber-light: #b45309;
+  --accent-amber-hover-light: #92400e;
+  --accent-amber-fg-light: #fffbeb;
+  --accent-amber-soft-light: rgba(180, 83, 9, 0.12);
+  --status-ok-light: #047857;
+  --status-warn-light: #b45309;
+  --status-err-light: #b91c1c;
+  --scrollbar-track-light: #ebe3d3;
+  --scrollbar-thumb-light: #8c7e68;
+
+  /* Raw Dark Tokens (Obsidiana & Luz de Tocha) */
+  --bg-canvas-dark: #0e1016;
+  --bg-surface-dark: #151923;
+  --bg-elevated-dark: #1c2230;
+  --bg-inset-dark: #0a0c11;
+  --border-subtle-dark: #283044;
+  --border-strong-dark: #3b4763;
+  --fg-primary-dark: #f1ede4;
+  --fg-secondary-dark: #b8b2a6;
+  --fg-muted-dark: #858075;
+  --accent-amber-dark: #f59e0b;
+  --accent-amber-hover-dark: #fbbf24;
+  --accent-amber-fg-dark: #111318;
+  --accent-amber-soft-dark: rgba(245, 158, 11, 0.14);
+  --status-ok-dark: #34d399;
+  --status-warn-dark: #fbbf24;
+  --status-err-dark: #f87171;
+  --scrollbar-track-dark: #12151e;
+  --scrollbar-thumb-dark: #5c667d;
+
+  /* Fallback defaults for browsers without light-dark() */
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-elevated: var(--bg-elevated-light);
+  --bg-inset: var(--bg-inset-light);
+  --border-subtle: var(--border-subtle-light);
+  --border-strong: var(--border-strong-light);
+  --fg-primary: var(--fg-primary-light);
+  --fg-secondary: var(--fg-secondary-light);
+  --fg-muted: var(--fg-muted-light);
+  --accent-amber: var(--accent-amber-light);
+  --accent-amber-hover: var(--accent-amber-hover-light);
+  --accent-amber-fg: var(--accent-amber-fg-light);
+  --accent-amber-soft: var(--accent-amber-soft-light);
+  --status-ok: var(--status-ok-light);
+  --status-warn: var(--status-warn-light);
+  --status-err: var(--status-err-light);
+  --scrollbar-track: var(--scrollbar-track-light);
+  --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+  @media (prefers-color-scheme: dark) {
+    --bg-canvas: var(--bg-canvas-dark);
+    --bg-surface: var(--bg-surface-dark);
+    --bg-elevated: var(--bg-elevated-dark);
+    --bg-inset: var(--bg-inset-dark);
+    --border-subtle: var(--border-subtle-dark);
+    --border-strong: var(--border-strong-dark);
+    --fg-primary: var(--fg-primary-dark);
+    --fg-secondary: var(--fg-secondary-dark);
+    --fg-muted: var(--fg-muted-dark);
+    --accent-amber: var(--accent-amber-dark);
+    --accent-amber-hover: var(--accent-amber-hover-dark);
+    --accent-amber-fg: var(--accent-amber-fg-dark);
+    --accent-amber-soft: var(--accent-amber-soft-dark);
+    --status-ok: var(--status-ok-dark);
+    --status-warn: var(--status-warn-dark);
+    --status-err: var(--status-err-dark);
+    --scrollbar-track: var(--scrollbar-track-dark);
+    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+  }
+
+  /* Modern CSS light-dark() driven by color-scheme */
+  @supports (color: light-dark(white, black)) {
+    --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+    --bg-inset: light-dark(var(--bg-inset-light), var(--bg-inset-dark));
+    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+    --fg-primary: light-dark(var(--fg-primary-light), var(--fg-primary-dark));
+    --fg-secondary: light-dark(var(--fg-secondary-light), var(--fg-secondary-dark));
+    --fg-muted: light-dark(var(--fg-muted-light), var(--fg-muted-dark));
+    --accent-amber: light-dark(var(--accent-amber-light), var(--accent-amber-dark));
+    --accent-amber-hover: light-dark(var(--accent-amber-hover-light), var(--accent-amber-hover-dark));
+    --accent-amber-fg: light-dark(var(--accent-amber-fg-light), var(--accent-amber-fg-dark));
+    --accent-amber-soft: light-dark(var(--accent-amber-soft-light), var(--accent-amber-soft-dark));
+    --status-ok: light-dark(var(--status-ok-light), var(--status-ok-dark));
+    --status-warn: light-dark(var(--status-warn-light), var(--status-warn-dark));
+    --status-err: light-dark(var(--status-err-light), var(--status-err-dark));
+    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+  }
+
+  /* MANDATORY base color-scheme + <meta name="color-scheme"> reflection */
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  accent-color: var(--accent-amber);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+
+  --font-display: "Cinzel Variable", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans Variable", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", Consolas, monospace;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--fg-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native Modal Dialog + Top-Layer Backdrop */
+dialog.rpg-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--fg-primary);
+  max-width: min(92vw, 480px);
+  width: 100%;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+dialog.rpg-dialog::backdrop {
+  background-color: rgba(7, 9, 14, 0.68);
+  backdrop-filter: blur(4px);
+}
+
+/* Memory Decay Blur Effect */
+.memory-blur-fragment {
+  filter: blur(3.8px);
+  background: var(--bg-elevated);
+  padding: 0 5px;
+  border-radius: 4px;
+  user-select: none;
+}

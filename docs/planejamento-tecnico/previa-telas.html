@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RPG Desk — Prévia Interativa das Telas</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --content: #141821;
+      --card: #1a1f2b;
+      --sidebar: #161a24;
+      --border: #2a3142;
+      --fg: #e8ecf4;
+      --muted: #98a2b3;
+      --primary: #6366f1;
+      --primary-fg: #ffffff;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --error: #f87171;
+      --link: #60a5fa;
+    }
+
+    body.light {
+      --bg: #f1f5f9;
+      --content: #f8fafc;
+      --card: #ffffff;
+      --sidebar: #f1f5f9;
+      --border: #cbd5e1;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --primary: #4f46e5;
+      --primary-fg: #ffffff;
+      --success: #059669;
+      --warning: #d97706;
+      --error: #dc2626;
+      --link: #2563eb;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    button, input, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: none;
+      background: transparent;
+    }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .topbar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: var(--primary-fg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    .muted { color: var(--muted); }
+    .text-xs { font-size: 12px; }
+    .text-sm { font-size: 13px; }
+    .text-base { font-size: 15px; }
+    .font-semibold { font-weight: 600; }
+    .font-bold { font-weight: 700; }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg button {
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .seg button.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+
+    .btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      transition: opacity 0.15s;
+    }
+
+    .btn:hover { opacity: 0.9; }
+
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+
+    .btn-ghost {
+      background: var(--sidebar);
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tab-btn {
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+    }
+
+    .tab-btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+
+    .stage {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+    }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .subbox {
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      font-size: 12px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: 3fr 1.15fr; }
+    @media (max-width: 920px) {
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+
+    .input, textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 12px;
+    }
+
+    .header-bar {
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .tactical-canvas {
+      position: relative;
+      height: 440px;
+      overflow: hidden;
+      background-color: #171c26;
+      background-image:
+        linear-gradient(to right, rgba(255,255,255,0.11) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.11) 1px, transparent 1px);
+      background-size: 40px 40px;
+      user-select: none;
+    }
+
+    .wall-block {
+      position: absolute;
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      background: repeating-linear-gradient(
+        45deg,
+        rgba(185, 28, 28, 0.45),
+        rgba(185, 28, 28, 0.45) 6px,
+        rgba(127, 29, 29, 0.58) 6px,
+        rgba(127, 29, 29, 0.58) 12px
+      );
+      color: #fecaca;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .token {
+      position: absolute;
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+
+    .blur-text {
+      filter: blur(3.5px);
+      background: var(--sidebar);
+      padding: 0 4px;
+      border-radius: 4px;
+      user-select: none;
+    }
+
+    .mobile-shell {
+      width: 340px;
+      background: var(--card);
+      border: 4px solid var(--border);
+      border-radius: 28px;
+      overflow: hidden;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.3);
+      display: flex;
+      flex-direction: column;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Top Navigator -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="logo">RD</div>
+        <div>
+          <div class="font-semibold text-base">RPG Desk — Prévia Visual das Telas</div>
+          <div class="text-xs muted">Protótipo estático/interativo para abrir direto no navegador</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="seg">
+          <button id="role-gm" class="active" onclick="setRole('gm')">Visão Mestre</button>
+          <button id="role-player" onclick="setRole('player')">Visão Jogador</button>
+        </div>
+        <button class="btn btn-ghost" onclick="toggleTheme()">🌗 Alternar Tema</button>
+      </div>
+    </div>
+
+    <!-- Screen Selector Tabs -->
+    <div id="screen-tabs" class="tabs"></div>
+
+    <!-- Screen Viewport -->
+    <div id="screen-stage" class="stage"></div>
+  </div>
+
+  <script>
+    let currentScreen = 'table_tactical';
+    let currentRole = 'gm';
+    let memoryAsPlayer = false;
+    let diceMode = 'physical';
+    let lastDigitalRoll = null;
+    let diceLogs = [
+      '<strong>Elrond</strong> (Físico): 14 + 3 = <strong>17</strong>',
+      '<strong>Kael</strong> (Digital 1d20): 18 - 1 (Frio) = <strong>17</strong>'
+    ];
+
+    const screens = [
+      { id: 'auth', label: '1. Login & Cadastro' },
+      { id: 'iam', label: '2. Painel IAM' },
+      { id: 'campaigns', label: '3. Campanhas & Consentimento' },
+      { id: 'table_tactical', label: '4. Mesa: Mapa Tático' },
+      { id: 'table_macro_mural', label: '5. Mesa: Macro, Mural & Crônica' },
+      { id: 'turn_summary', label: '6. Conferência de Turno' },
+      { id: 'sheet', label: '7. Ficha, Inventário & Lembranças' },
+      { id: 'mobile', label: '8. Mobile (Mesa Presencial)' }
+    ];
+
+    function toggleTheme() {
+      document.body.classList.toggle('light');
+    }
+
+    function setRole(role) {
+      currentRole = role;
+      document.getElementById('role-gm').className = role === 'gm' ? 'active' : '';
+      document.getElementById('role-player').className = role === 'player' ? 'active' : '';
+      render();
+    }
+
+    function setScreen(id) {
+      currentScreen = id;
+      render();
+    }
+
+    function toggleMemoryPreview() {
+      memoryAsPlayer = !memoryAsPlayer;
+      render();
+    }
+
+    function setDiceMode(mode) {
+      diceMode = mode;
+      render();
+    }
+
+    function rollDigitalD20() {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      const raw = (arr[0] % 20) + 1;
+      const total = raw; // +2 DES -2 Frio = 0
+      lastDigitalRoll = `${raw} (+2 DES - 2 Frio) = ${total}`;
+      diceLogs.unshift(`<strong>Lira</strong> (Digital 1d20): ${raw} + 2 - 2 = <strong>${total}</strong>`);
+      if (diceLogs.length > 4) diceLogs.pop();
+      render();
+    }
+
+    function submitPhysicalRoll() {
+      const el = document.getElementById('physical-input');
+      const val = parseInt(el ? el.value : '15', 10) || 15;
+      diceLogs.unshift(`<strong>Elrond</strong> (Físico): ${val} + 2 - 2 = <strong>${val}</strong>`);
+      if (diceLogs.length > 4) diceLogs.pop();
+      render();
+    }
+
+    function renderTabs() {
+      document.getElementById('screen-tabs').innerHTML = screens.map(s => `
+        <button onclick="setScreen('${s.id}')" class="tab-btn ${currentScreen === s.id ? 'active' : ''}">${s.label}</button>
+      `).join('');
+    }
+
+    function renderAuth() {
+      return `
+        <div style="padding:36px; background:var(--content);" class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:12px; justify-content:center;">
+            <div><span class="badge muted">Autenticação 100% Local</span></div>
+            <div style="font-size:24px; font-weight:700;">RPG Desk</div>
+            <div class="muted">Contas locais sem vínculo com plataformas externas. Todo cadastro nasce como usuário comum (user).</div>
+            <div class="panel text-xs" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <span>No Perfil: papel atual <strong>user</strong></span>
+              <button class="btn btn-ghost">Solicitar acesso Admin</button>
+            </div>
+          </div>
+
+          <div class="panel" style="max-width:400px; width:100%; margin:0 auto; display:flex; flex-direction:column; gap:14px;">
+            <div style="display:flex; border-bottom:1px solid var(--border); font-size:12px; font-weight:600;">
+              <div style="padding:8px 14px; border-bottom:2px solid var(--primary);">Entrar</div>
+              <div style="padding:8px 14px;" class="muted">Criar Conta Local</div>
+            </div>
+            <div class="text-xs" style="display:flex; flex-direction:column; gap:10px;">
+              <div>
+                <div class="muted" style="margin-bottom:4px;">E-mail ou Usuário</div>
+                <input class="input" value="elrond@mesa.local" />
+              </div>
+              <div>
+                <div class="muted" style="margin-bottom:4px;">Senha</div>
+                <input class="input" type="password" value="1234567890" />
+              </div>
+              <button onclick="setScreen('campaigns')" class="btn btn-primary" style="width:100%; padding:9px;">Entrar na Plataforma</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderIAM() {
+      const users = [
+        { u: 'daniel_mestre', role: 'super_admin', status: 'active' },
+        { u: 'marcos_co', role: 'admin', status: 'active' },
+        { u: 'lucas_player', role: 'user', status: 'active' },
+        { u: 'conta_teste', role: 'user', status: 'suspended' }
+      ];
+      return `
+        <div style="padding:20px; background:var(--content); display:flex; flex-direction:column; gap:16px;">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:12px;">
+            <div>
+              <div class="text-base font-semibold">Painel IAM da Plataforma</div>
+              <div class="text-xs muted">Gestão de usuários, aprovações exclusivas de super_admin e auditoria</div>
+            </div>
+            <span class="badge" style="background:var(--primary); color:var(--primary-fg); border-color:var(--primary);">super_admin</span>
+          </div>
+
+          <div class="grid-3">
+            <div class="panel" style="grid-column: span 2; display:flex; flex-direction:column; gap:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span class="font-semibold">Usuários Cadastrados</span>
+                <input class="input" style="width:200px;" placeholder="Buscar usuário..." />
+              </div>
+              ${users.map(item => `
+                <div class="subbox text-xs" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <strong>${item.u}</strong>
+                    <span class="badge">${item.role}</span>
+                    <span class="badge" style="color:${item.status === 'active' ? 'var(--success)' : 'var(--error)'}">${item.status}</span>
+                  </div>
+                  <div style="display:flex; gap:6px;">
+                    <button class="btn">Resetar Senha</button>
+                    <button class="btn">${item.status === 'active' ? 'Suspender' : 'Reativar'}</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="panel text-xs" style="display:flex; flex-direction:column; gap:10px;">
+              <div class="text-sm font-semibold">Solicitações para Admin (1)</div>
+              <div class="subbox" style="display:flex; flex-direction:column; gap:6px;">
+                <strong>ana_rpg → admin</strong>
+                <div class="muted">"Ajudo a gerenciar usuários do outro grupo."</div>
+                <div style="display:flex; gap:6px; margin-top:4px;">
+                  <button class="btn btn-primary" style="flex:1;">Aprovar</button>
+                  <button class="btn" style="flex:1;">Rejeitar</button>
+                </div>
+              </div>
+              <div style="border-top:1px solid var(--border); padding-top:8px;">
+                <div class="font-semibold" style="margin-bottom:4px;">Auditoria Recente</div>
+                <div class="muted">• super_admin suspendeu conta_teste</div>
+                <div class="muted">• super_admin aprovou marcos_co</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCampaigns() {
+      return `
+        <div style="padding:20px; background:var(--content); display:flex; flex-direction:column; gap:16px;">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+            <div>
+              <div class="text-base font-semibold">Campanha: Crônicas de Valen (Old Dragon)</div>
+              <div class="text-xs muted">Governança Dono vs. Mestre com consentimento anti-trapaça</div>
+            </div>
+            <button class="btn btn-primary">+ Nova Aventura</button>
+          </div>
+
+          <div class="grid-3 text-xs">
+            <div class="panel" style="display:flex; flex-direction:column; gap:8px;">
+              <div class="text-sm font-semibold">Membros & Papéis</div>
+              <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                <div><strong>lucas_player</strong> <span class="muted">(Dono)</span><div class="muted">Sem acesso a dados GM</div></div>
+                <span class="badge">Jogador</span>
+              </div>
+              <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                <div><strong>daniel_mestre</strong><div class="muted">Controle total da mesa</div></div>
+                <span class="badge" style="background:var(--primary); color:var(--primary-fg); border-color:var(--primary);">Mestre</span>
+              </div>
+              <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                <div><strong>ana_rpg</strong></div>
+                <span class="badge">Jogador</span>
+              </div>
+            </div>
+
+            <div class="panel" style="display:flex; flex-direction:column; gap:8px;">
+              <div class="text-sm font-semibold">Consentimentos Pendentes</div>
+              <div class="subbox" style="display:flex; flex-direction:column; gap:6px;">
+                <strong>Convite: marcos_co como Co-Mestre</strong>
+                <div class="muted">Aprovação do Mestre: <span style="color:var(--warning);">Aguardando</span></div>
+                <div class="muted">Aceite do convidado: <span style="color:var(--success);">Confirmado</span></div>
+                ${currentRole === 'gm'
+                  ? `<div style="display:flex; gap:6px; margin-top:4px;">
+                      <button class="btn btn-primary" style="flex:1;">Aprovar Co-GM</button>
+                      <button class="btn" style="flex:1;">Recusar</button>
+                     </div>`
+                  : `<div class="muted" style="font-style:italic;">Somente o Mestre ativo pode aprovar novos Mestres.</div>`
+                }
+              </div>
+              <div style="border-top:1px solid var(--border); padding-top:8px;">
+                <div class="font-semibold">Histórico Transparente</div>
+                <div class="muted">• lucas_player criou campanha indicando daniel_mestre como GM</div>
+              </div>
+            </div>
+
+            <div class="panel" style="display:flex; flex-direction:column; gap:8px;">
+              <div class="text-sm font-semibold">Aventuras da Campanha</div>
+              <div class="subbox" style="border-color:var(--primary); display:flex; flex-direction:column; gap:6px;">
+                <div style="display:flex; justify-content:space-between;"><strong>A Fortaleza Congelada</strong><span style="color:var(--success);">Ativa</span></div>
+                <div class="muted">Template: Old Dragon • Dia 3, 14:20</div>
+                <button onclick="setScreen('table_tactical')" class="btn btn-primary" style="margin-top:4px;">Entrar na Mesa</button>
+              </div>
+              <div class="subbox">
+                <div style="display:flex; justify-content:space-between;"><strong>As Catacumbas de Oakhaven</strong><span class="muted">Pausada</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHeaderBar() {
+      return `
+        <div class="header-bar">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <strong class="text-sm">A Fortaleza Congelada</strong>
+            <span class="badge" style="color:var(--success);">● Sessão #4</span>
+            <div class="badge" style="border-radius:8px; padding:4px 10px;">
+              <span>⏱ Dia 3 — 14:20</span>
+              <span class="muted">(Masmorra 10m)</span>
+              ${currentRole === 'gm'
+                ? `<button onclick="setScreen('turn_summary')" class="btn btn-primary" style="padding:2px 8px; margin-left:6px;">+1 Turno</button>`
+                : ''
+              }
+            </div>
+            <span class="badge" style="border-radius:8px; padding:4px 10px;">❄️ Caminho Gelado (Ativo)</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button onclick="setScreen('sheet')" class="btn">🎲 Ficha & Rolador</button>
+            <span class="badge" style="border-radius:8px; padding:4px 10px;">👥 5 online</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSidePanel() {
+      return `
+        <div style="background:var(--sidebar); border-left:1px solid var(--border); padding:12px; display:flex; flex-direction:column; gap:10px;" class="text-xs">
+          <div class="seg" style="display:grid; grid-template-columns:repeat(3,1fr); text-align:center;">
+            <button class="active">Dados/Ações</button>
+            <button>NPCs/Troca</button>
+            <button>Turnos/Clima</button>
+          </div>
+
+          <div class="panel" style="padding:10px; display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>Pedido: Investigar Fechadura</strong>
+              <span class="badge">Investigação</span>
+            </div>
+            <div class="muted">Fórmula: <strong style="color:var(--fg);">1d20 + 2 (DES) - 2 (Frio)</strong></div>
+            <div class="seg" style="display:grid; grid-template-columns:1fr 1fr;">
+              <button class="${diceMode === 'physical' ? 'active' : ''}" onclick="setDiceMode('physical')">Dado Físico</button>
+              <button class="${diceMode === 'digital' ? 'active' : ''}" onclick="setDiceMode('digital')">Rolar Digital</button>
+            </div>
+            ${diceMode === 'physical' ? `
+              <div style="display:flex; gap:6px;">
+                <input id="physical-input" class="input" style="width:68px; text-align:center; font-family:monospace;" value="15" />
+                <button onclick="submitPhysicalRoll()" class="btn btn-primary" style="flex:1;">Confirmar Físico</button>
+              </div>
+            ` : `
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                <button onclick="rollDigitalD20()" class="btn btn-primary">🎲 Rolar 1d20 Aleatório</button>
+                ${lastDigitalRoll ? `<div class="subbox" style="text-align:center;">Resultado: <strong>${lastDigitalRoll}</strong></div>` : ''}
+              </div>
+            `}
+          </div>
+
+          <div class="panel" style="padding:10px; display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; justify-content:space-between;">
+              <strong>Bloqueios & Clima</strong>
+              ${currentRole === 'gm' ? '<span style="color:var(--link);">+ Bloqueio</span>' : ''}
+            </div>
+            <div class="subbox" style="display:flex; flex-direction:column; gap:4px;">
+              <div style="display:flex; justify-content:space-between;">
+                <strong>🔒 Lira — Vasculhar Ala</strong>
+                <span>2/3 turnos</span>
+              </div>
+              <div class="muted">
+                ${currentRole === 'gm'
+                  ? 'Nota GM: Acha alçapão no 3º turno. [Editar | Liberar]'
+                  : 'Ação em andamento... retorno ao concluir.'}
+              </div>
+            </div>
+            <div class="subbox" style="display:flex; justify-content:space-between;">
+              <span>🔥 Tocha de Elrond</span>
+              <span>Restam 40m</span>
+            </div>
+          </div>
+
+          <div class="panel" style="padding:10px; display:flex; flex-direction:column; gap:4px;">
+            <strong>Log de Rolagens</strong>
+            ${diceLogs.map(line => `<div class="muted">• ${line}</div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTableTactical() {
+      const isGM = currentRole === 'gm';
+      return `
+        <div>
+          ${renderHeaderBar()}
+          <div class="grid-4">
+            <div style="display:flex; flex-direction:column;">
+              <div style="padding:8px 12px; border-bottom:1px solid var(--border); display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;" class="text-xs">
+                <div style="display:flex; gap:6px;">
+                  <button class="btn btn-primary">Mapa Tático</button>
+                  <button onclick="setScreen('table_macro_mural')" class="btn">Mapa Macro</button>
+                  <button onclick="setScreen('table_macro_mural')" class="btn">Mural & Crônica</button>
+                </div>
+                ${isGM ? `
+                  <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                    <span class="badge" style="border-radius:6px;">⚙️ Calibrar Grid (40px, +4,+2)</span>
+                    <span class="badge" style="border-radius:6px; border-color:var(--primary);">🧱 Pintar Célula Bloqueada</span>
+                    <span class="badge" style="border-radius:6px;">Ocupação: Bloqueado</span>
+                    <span class="badge" style="border-radius:6px;">👁️ Ver como: Elrond</span>
+                  </div>
+                ` : `<span class="muted">Alcance efetivo: 6m (base 9m - 3m Frio) • Células vermelhas bloqueadas</span>`}
+              </div>
+
+              <div class="tactical-canvas">
+                <div style="position:absolute; top:0; bottom:0; right:0; width:33%; background:${isGM ? 'rgba(0,0,0,0.45)' : 'rgba(5,7,10,0.95)'}; padding:12px; color:#cbd5e1; font-size:12px;">
+                  ${isGM ? 'Névoa Desconhecida (GM vê)' : 'Desconhecido'}
+                </div>
+
+                <div style="position:absolute; top:0; left:0; width:220px; height:120px; background:rgba(15,23,42,0.68); border-right:1px solid rgba(148,163,184,0.3); border-bottom:1px solid rgba(148,163,184,0.3); padding:8px; color:#94a3b8; font-size:12px;">
+                  Memória Espacial (já explorado)
+                </div>
+
+                <div class="wall-block" style="left:160px; top:40px; width:40px; height:200px;">Parede</div>
+                <div class="wall-block" style="left:200px; top:40px; width:160px; height:40px;">Muralha Bloqueada</div>
+
+                <div style="position:absolute; left:210px; top:150px; width:220px; height:220px; border-radius:999px; background:radial-gradient(circle, rgba(251,191,36,0.28) 0%, rgba(251,191,36,0.08) 60%, transparent 75%); pointer-events:none;"></div>
+                <div style="position:absolute; left:240px; top:200px; width:120px; height:120px; border:2px dashed rgba(56,189,248,0.6); background:rgba(14,165,233,0.1); pointer-events:none;"></div>
+
+                <div class="token" style="left:282px; top:242px; background:#059669; border:2px solid #fcd34d;">EL</div>
+                <div style="position:absolute; left:272px; top:282px; font-size:12px; color:#fde68a; font-weight:600;">Elrond 🔥</div>
+
+                <div class="token" style="left:202px; top:162px; background:#4f46e5; border:2px solid #fbbf24;">🔒</div>
+                <div style="position:absolute; left:186px; top:202px; font-size:12px; color:#c7d2fe;">Lira (2/3t)</div>
+
+                <div style="position:absolute; left:82px; top:242px; width:76px; height:76px; border-radius:12px; background:rgba(146,64,14,0.85); border:2px solid #fbbf24; color:#fff; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:600;">
+                  Cavalo 2×2
+                  <span style="position:absolute; top:-8px; right:-8px; width:24px; height:24px; border-radius:999px; background:#0284c7; border:1px solid #fff; display:flex; align-items:center; justify-content:center; font-size:11px;">KA</span>
+                </div>
+
+                ${isGM ? `
+                  <div class="token" style="right:90px; top:180px; background:rgba(190,18,60,0.85); border:2px dashed #fda4af;">OR</div>
+                  <div style="position:absolute; right:70px; top:220px; font-size:12px; color:#fda4af;">Orc #1 (Oculto)</div>
+                ` : ''}
+              </div>
+            </div>
+            ${renderSidePanel()}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMacroMural() {
+      return `
+        <div>
+          ${renderHeaderBar()}
+          <div style="padding:16px; background:var(--content);" class="grid-3 text-xs">
+            <div class="panel" style="display:flex; flex-direction:column; gap:10px;">
+              <div style="display:flex; justify-content:space-between;">
+                <strong class="text-sm">Mapa Macro — Região Norte</strong>
+                <span class="muted">${currentRole === 'gm' ? 'Todos os Pins' : 'Sua Camada'}</span>
+              </div>
+              <div style="position:relative; height:250px; border-radius:10px; border:1px solid var(--border); overflow:hidden; background:linear-gradient(135deg,#2a3b32,#3d4d3e,#26313a);">
+                <div style="position:absolute; left:18px; top:26px; padding:4px 8px; border-radius:6px; background:#fef3c7; color:#0f172a; font-weight:600;">📍 Vila Porto Cinza</div>
+                <div style="position:absolute; right:22px; bottom:30px; padding:4px 8px; border-radius:6px; background:#e0f2fe; color:#0f172a; font-weight:600;">🏰 Fortaleza Gelada</div>
+                ${currentRole === 'gm'
+                  ? `<div style="position:absolute; left:60px; bottom:24px; padding:4px 8px; border-radius:6px; background:#881337; color:#ffe4e6; border:1px solid #fb7185;">👁️ Covil Secreto (GM)</div>`
+                  : `<div style="position:absolute; right:0; top:0; width:50%; height:50%; background:rgba(0,0,0,0.82); color:#cbd5e1; display:flex; align-items:center; justify-content:center;">Região Inexplorada</div>`
+                }
+              </div>
+            </div>
+
+            <div class="panel" style="display:flex; flex-direction:column; gap:10px;">
+              <strong class="text-sm">Mural da Aventura</strong>
+              <div class="subbox" style="border-color:var(--primary);">
+                <strong>📌 Alinhamentos & Regras da Casa</strong>
+                <div class="muted" style="margin-top:4px;">• Frio Intenso reduz deslocamento salvo equipamento térmico.</div>
+                <div class="muted">• Dados físicos válidos com leitura aberta na mesa.</div>
+              </div>
+              <div class="grid-2" style="gap:8px;">
+                <div class="subbox">
+                  <div style="height:60px; background:var(--content); border-radius:6px; display:flex; align-items:center; justify-content:center; font-size:22px;">📜</div>
+                  <div style="margin-top:6px; font-weight:600;">Carta do Conde</div>
+                  <div class="muted">Restrito: Elrond</div>
+                </div>
+                <div class="subbox">
+                  <div style="height:60px; background:var(--content); border-radius:6px; display:flex; align-items:center; justify-content:center; font-size:22px;">🏔️</div>
+                  <div style="margin-top:6px; font-weight:600;">Portão Gelado</div>
+                  <div class="muted">Público</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel" style="display:flex; flex-direction:column; gap:10px;">
+              <div style="display:flex; justify-content:space-between;">
+                <strong class="text-sm">Crônica — Descrição do Momento</strong>
+                <span class="muted">Sem dados</span>
+              </div>
+              <div class="subbox">
+                <div class="muted">Dia 3 — 14:10</div>
+                <div>O grupo cruzou a ponte congelada enquanto Lira examinava os selos da entrada.</div>
+              </div>
+              <div class="subbox">
+                <div class="muted">Dia 3 — 14:20</div>
+                <div>Elrond acendeu uma tocha revelando marcas antigas na muralha leste.</div>
+              </div>
+              <div style="display:flex; gap:6px; margin-top:auto;">
+                <input class="input" placeholder="Registrar descrição do momento..." />
+                <button class="btn btn-primary">Salvar</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTurnSummary() {
+      return `
+        <div style="padding:24px; background:var(--content); display:flex; justify-content:center;">
+          <div class="panel text-xs" style="max-width:680px; width:100%; display:flex; flex-direction:column; gap:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:10px;">
+              <div>
+                <div class="text-base font-semibold">Conferência de Virada de Turno</div>
+                <div class="muted">Avançar +1 Turno (Exploração 10m): 14:20 → 14:30</div>
+              </div>
+              <span class="badge" style="border-radius:6px;">Passos: <strong>1</strong></span>
+            </div>
+
+            <div>
+              <div class="font-semibold" style="margin-bottom:6px;">1. Alterações Registradas Neste Turno</div>
+              <div class="subbox">
+                <div>• <strong>Elrond:</strong> PV 12 → 10 (armadilha de gelo)</div>
+                <div>• <strong>Inventário:</strong> "Chave de Latão" movida do Baú #2 → Mochila de Kael</div>
+              </div>
+            </div>
+
+            <div>
+              <div class="font-semibold" style="margin-bottom:6px;">2. Efeitos, Luzes e Lembranças Afetados</div>
+              <div class="subbox">
+                <div style="color:var(--warning);">⚠ Tocha de Elrond vai expirar neste passo (0m restantes)</div>
+                <div>• Lembrança "Carta do Conde" (Elrond) decai para 65% (faixa borrada)</div>
+              </div>
+            </div>
+
+            <div>
+              <div class="font-semibold" style="margin-bottom:6px;">3. Bloqueios de Turno (Ações Prolongadas)</div>
+              <div class="subbox" style="border-color:var(--primary); display:flex; flex-direction:column; gap:8px;">
+                <div style="display:flex; justify-content:space-between;">
+                  <strong style="color:var(--success);">✓ Lira — "Vasculhar ala secreta" (3/3 turnos CONCLUÍDO)</strong>
+                  <span style="color:var(--link);">Alterar turnos</span>
+                </div>
+                <textarea rows="2">Você encontra um alçapão escondido sob o tapete puído e um frasco selado.</textarea>
+                <label style="display:flex; align-items:center; gap:6px;">
+                  <input type="checkbox" checked />
+                  <span>Entregar retorno ao jogador e remover bloqueio ao confirmar</span>
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <div class="font-semibold" style="margin-bottom:6px;">4. Nota Opcional para a Crônica ("Descrição do Momento")</div>
+              <input class="input" value="A tocha bruxuleou enquanto Lira revelava o alçapão." />
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:8px; border-top:1px solid var(--border); padding-top:10px;">
+              <button onclick="setScreen('table_tactical')" class="btn btn-ghost">Cancelar</button>
+              <button onclick="setScreen('table_tactical')" class="btn btn-primary">Confirmar Avanço</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSheet() {
+      const isGM = currentRole === 'gm';
+      const showDegraded = !isGM || memoryAsPlayer;
+      const attrs = [['FOR','14'],['DES','16'],['CON','12'],['INT','13'],['SAB','11'],['CAR','10']];
+      return `
+        <div style="padding:20px; background:var(--content); display:flex; flex-direction:column; gap:14px;">
+          <div class="panel" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <div class="logo" style="width:44px; height:44px; font-size:15px;">EL</div>
+              <div>
+                <div class="text-base font-semibold">Elrond, o Explorador <span class="badge">PC • Médio 1×1</span></div>
+                <div class="text-xs muted">Elfo • Guerreiro Nível 3 • Sentidos: Normal 18m / Infravisão 9m</div>
+              </div>
+            </div>
+            ${isGM ? `<button class="btn" style="border-color:var(--primary);">✏️ Editar Template ao Vivo</button>` : ''}
+          </div>
+
+          <div class="grid-3 text-xs">
+            <div class="panel" style="display:flex; flex-direction:column; gap:10px;">
+              <strong class="text-sm">Atributos & Modificadores (Old Dragon)</strong>
+              <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center;">
+                ${attrs.map(([k,v]) => `
+                  <div class="subbox"><div class="muted">${k}</div><div style="font-size:16px; font-weight:700;">${v}</div></div>
+                `).join('')}
+              </div>
+              <div class="subbox" style="display:flex; flex-direction:column; gap:4px;">
+                <div style="display:flex; justify-content:space-between;"><span>PV Atual / Máx</span><strong>10 / 18</strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>CA (Fórmula)</span><strong>15</strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>Movimento Efetivo</span><strong style="color:var(--warning);">6m (base 9m, -3 Frio)</strong></div>
+              </div>
+              <div class="subbox">
+                <div style="display:flex; justify-content:space-between;">
+                  <strong>❄️ Frio Intenso (Caminho Gelado)</strong>
+                  ${isGM ? '<span style="color:var(--link);">Editar p/ Elrond</span>' : ''}
+                </div>
+                <div class="muted" style="margin-top:4px;">Movimento: -3m • Combate: -1 • Investigação: -2</div>
+              </div>
+            </div>
+
+            <div class="panel" style="display:flex; flex-direction:column; gap:10px;">
+              <strong class="text-sm">Inventário (Contêiner: Elrond)</strong>
+              <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                <div><strong>🔥 Tocha Acesa (Luz 6m)</strong><div class="muted">Expira em 40m</div></div>
+                <button class="btn">Mover / Apagar</button>
+              </div>
+              <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                <div><strong>📜 Carta do Conde</strong><div class="muted">Compartilhável sem posse</div></div>
+                <button class="btn">Mostrar</button>
+              </div>
+              <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:8px;">
+                <strong class="text-sm">Companheiros & Vínculos</strong>
+                <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                  <div><strong>🐴 Cavalo Alazão (Permanente)</strong><div class="muted">Alforje: 3 itens</div></div>
+                  <button class="btn">Alforje</button>
+                </div>
+                <div class="subbox" style="display:flex; justify-content:space-between; align-items:center;">
+                  <div><strong>🧟 Zumbi Dominado (Temporário)</strong><div class="muted">Expira em 20m</div></div>
+                  ${isGM ? '<button class="btn btn-primary">Retomar</button>' : ''}
+                </div>
+              </div>
+            </div>
+
+            <div class="panel" style="display:flex; flex-direction:column; gap:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <strong class="text-sm">Lembranças</strong>
+                ${isGM ? `
+                  <button onclick="toggleMemoryPreview()" class="btn" style="border-color:var(--primary);">
+                    ${memoryAsPlayer ? '👁️ Vendo como Jogador (65%)' : '👁️ Alternar Visão Jogador'}
+                  </button>
+                ` : '<span class="muted">Fidelidade: ~65%</span>'}
+              </div>
+              <div class="subbox" style="display:flex; flex-direction:column; gap:8px;">
+                <div style="display:flex; justify-content:space-between;">
+                  <strong>📜 Carta do Conde (há 4 dias)</strong>
+                  <span style="color:var(--warning); font-weight:600;">65%</span>
+                </div>
+                ${showDegraded ? `
+                  <div class="panel" style="padding:10px; line-height:1.6;">
+                    "Encontre o emissário na <span class="blur-text">torre norte</span> antes da <span class="blur-text">lua nova</span> e entregue a chave."
+                  </div>
+                ` : `
+                  <div class="panel" style="padding:10px; line-height:1.6;">
+                    "Encontre o emissário na <strong>torre norte</strong> antes da <strong>lua nova</strong> e entregue a chave."
+                  </div>
+                `}
+                ${isGM ? `
+                  <div style="display:flex; gap:6px;">
+                    <button class="btn" style="flex:1;">Recarregar 100%</button>
+                    <button class="btn" style="flex:1;">Editar Resumo</button>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMobile() {
+      return `
+        <div style="padding:24px; background:var(--content); display:flex; justify-content:center;">
+          <div class="mobile-shell">
+            <div style="padding:10px 14px; background:var(--sidebar); border-bottom:1px solid var(--border); display:flex; justify-content:space-between;" class="text-xs">
+              <strong>Elrond • Sessão #4</strong>
+              <span>❄️ Frio • 14:20</span>
+            </div>
+            <div style="padding:14px; display:flex; flex-direction:column; gap:12px;" class="text-xs">
+              <div class="subbox" style="display:flex; justify-content:space-between;">
+                <span>PV: <strong>10/18</strong></span>
+                <span>CA: <strong>15</strong></span>
+                <span>Mov: <strong style="color:var(--warning);">6m</strong></span>
+              </div>
+              <div class="subbox" style="border-color:var(--primary); display:flex; flex-direction:column; gap:8px;">
+                <strong>Pedido: Teste de Investigação</strong>
+                <div class="muted">1d20 + 2 (INT) - 2 (Frio)</div>
+                <div style="display:flex; gap:6px;">
+                  <input class="input" style="width:68px; text-align:center;" value="16" />
+                  <button class="btn btn-primary" style="flex:1;">Enviar Físico</button>
+                </div>
+                <button onclick="rollDigitalD20()" class="btn">🎲 Ou Rolar 1d20 Digital</button>
+                ${lastDigitalRoll ? `<div style="text-align:center;">Rolado: <strong>${lastDigitalRoll}</strong></div>` : ''}
+              </div>
+              <div class="subbox"><strong>🔒 Status: Explorando ala leste (2/3t)</strong></div>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(4,1fr); border-top:1px solid var(--border); background:var(--sidebar); text-align:center; padding:10px 0;" class="text-xs font-semibold">
+              <span style="color:var(--primary);">Ficha</span>
+              <span class="muted">Itens</span>
+              <span class="muted">Mesa</span>
+              <span class="muted">Mapa</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      renderTabs();
+      const map = {
+        auth: renderAuth,
+        iam: renderIAM,
+        campaigns: renderCampaigns,
+        table_tactical: renderTableTactical,
+        table_macro_mural: renderMacroMural,
+        turn_summary: renderTurnSummary,
+        sheet: renderSheet,
+        mobile: renderMobile
+      };
+      document.getElementById('screen-stage').innerHTML = map[currentScreen]();
+    }
+
+    render();
+  </script>
+</body>
+</html>

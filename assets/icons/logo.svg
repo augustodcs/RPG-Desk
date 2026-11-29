@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Background Rounded Crest -->
+    <linearGradient id="bgGrad" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1E29" />
+      <stop offset="55%" stop-color="#11141C" />
+      <stop offset="100%" stop-color="#0B0D13" />
+    </linearGradient>
+
+    <!-- Ambient Torchlight Glow behind d20 -->
+    <radialGradient id="torchGlow" cx="128" cy="108" r="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#D97706" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Tactical Desk Surface Gradient -->
+    <linearGradient id="deskTop" x1="128" y1="146" x2="128" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#272D3D" />
+      <stop offset="100%" stop-color="#161A24" />
+    </linearGradient>
+    <linearGradient id="deskEdge" x1="36" y1="204" x2="220" y2="222" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#78350F" />
+      <stop offset="30%" stop-color="#B45309" />
+      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="70%" stop-color="#B45309" />
+      <stop offset="100%" stop-color="#78350F" />
+    </linearGradient>
+
+    <!-- d20 Facet Gradients -->
+    <linearGradient id="d20Center" x1="128" y1="68" x2="128" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#B45309" />
+    </linearGradient>
+    <linearGradient id="d20TopFacet" x1="128" y1="34" x2="128" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="d20SideLight" x1="68" y1="56" x2="128" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#92400E" />
+    </linearGradient>
+    <linearGradient id="d20SideDark" x1="188" y1="60" x2="128" y2="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B45309" />
+      <stop offset="100%" stop-color="#652B09" />
+    </linearGradient>
+  </defs>
+
+  <!-- App Badge Frame -->
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#bgGrad)" stroke="#2E364A" stroke-width="4" />
+  <rect x="20" y="20" width="216" height="216" rx="45" stroke="#F59E0B" stroke-opacity="0.18" stroke-width="1.5" />
+
+  <!-- Torchlight Aura -->
+  <circle cx="128" cy="112" r="86" fill="url(#torchGlow)" />
+
+  <!-- Perspective Tactical Desk (Tabletop + Grid Lines + Forged Brass Front Bevel) -->
+  <g>
+    <!-- Desk Top Perspective Trapezoid -->
+    <path d="M60 150 H196 L224 198 H32 L60 150 Z" fill="url(#deskTop)" stroke="#475569" stroke-width="2.5" stroke-linejoin="round" />
+
+    <!-- Subtle Tactical Grid Etched on Desk -->
+    <path d="M94 150 L80 198 M128 150 V198 M162 150 L176 198" stroke="#94A3B8" stroke-opacity="0.22" stroke-width="1.5" />
+    <path d="M51 165 H205 M42 181 H214" stroke="#94A3B8" stroke-opacity="0.22" stroke-width="1.5" />
+
+    <!-- Contact Shadow of d20 on Desk -->
+    <ellipse cx="128" cy="172" rx="46" ry="11" fill="#06080D" fill-opacity="0.72" />
+
+    <!-- Desk Front Thickness / Brass Trim -->
+    <path d="M32 198 H224 L218 214 C216.5 217.5 213 219.5 209 219.5 H47 C43 219.5 39.5 217.5 38 214 L32 198 Z" fill="url(#deskEdge)" stroke="#FDE68A" stroke-opacity="0.45" stroke-width="1.5" stroke-linejoin="round" />
+
+    <!-- Brass Corner Studs -->
+    <circle cx="52" cy="208.5" r="3" fill="#FEF3C7" />
+    <circle cx="204" cy="208.5" r="3" fill="#FEF3C7" />
+  </g>
+
+  <!-- Faceted Icosahedron (d20) Resting on the Desk -->
+  <g stroke="#FEF3C7" stroke-width="2.4" stroke-linejoin="round">
+    <!-- Outer Hexagon Silhouette: Top(128,36), TR(188,71), BR(188,139), Bottom(128,174), BL(68,139), TL(68,71) -->
+    <!-- Inner Triangle: TopLeft(95,84), TopRight(161,84), BottomCenter(128,141) -->
+
+    <!-- Top Crown Facets -->
+    <polygon points="128,36 95,84 161,84" fill="url(#d20TopFacet)" />
+    <polygon points="128,36 68,71 95,84" fill="url(#d20SideLight)" />
+    <polygon points="128,36 161,84 188,71" fill="url(#d20SideLight)" />
+
+    <!-- Side Upper & Lower Facets -->
+    <polygon points="68,71 68,139 95,84" fill="url(#d20SideLight)" />
+    <polygon points="188,71 161,84 188,139" fill="url(#d20SideDark)" />
+
+    <polygon points="68,139 128,141 95,84" fill="#B45309" />
+    <polygon points="188,139 161,84 128,141" fill="url(#d20SideDark)" />
+
+    <!-- Bottom Base Facets Resting on Desk -->
+    <polygon points="68,139 128,174 128,141" fill="#78350F" />
+    <polygon points="188,139 128,141 128,174" fill="#5B2507" />
+
+    <!-- Center Hero Triangle (Face 20) -->
+    <polygon points="95,84 161,84 128,141" fill="url(#d20Center)" />
+  </g>
+
+  <!-- Crisp "20" Emblem on Hero Face -->
+  <text x="128" y="112" text-anchor="middle" fill="#11141C" font-family="Georgia, 'Times New Roman', serif" font-weight="900" font-size="23" letter-spacing="-0.5">20</text>
+</svg>

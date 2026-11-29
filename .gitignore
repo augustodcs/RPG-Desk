@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & Release artifacts
+dist/
+dist-server/
+dist-electron/
+release/
+out/
+*.tsbuildinfo
+
+# Local Campaign Data, SQLite WAL & Uploaded Media (NEVER commit personal table data)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+backups/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Logs & OS files
+logs/
+*.log
+npm-debug.log*
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# IDE / Editor temporary files
+.vscode/*
+!.vscode/extensions.json
+.idea/
