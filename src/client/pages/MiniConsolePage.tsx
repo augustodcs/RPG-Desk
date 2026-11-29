@@ -123,7 +123,7 @@ export function MiniConsolePage() {
           : 'Erro no Serviço';
 
   return (
-    <div className="min-h-screen flex flex-col p-4 gap-3.5 select-none">
+    <div className="min-h-dvh w-full max-w-6xl mx-auto flex flex-col p-3.5 sm:p-5 gap-3.5 select-none">
       {/* Header Bar */}
       <header
         className="rounded-xl border p-3.5 flex items-center justify-between gap-3"

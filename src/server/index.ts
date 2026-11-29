@@ -17,9 +17,14 @@ import type {
   LogEntry,
   ServiceStatus,
 } from '../shared/types.js';
+import { getCampaignMemberRole, hashSessionToken, SESSION_COOKIE_NAME } from './auth.js';
 import { createHotBackupZip, getLatestBackup } from './backup.js';
 import { initDatabase } from './db.js';
 import { discoverLanEndpoints, generateLanQrDataUrl } from './network.js';
+import { registerAdventureAndCreatureRoutes } from './routes/adventures.js';
+import { registerCampaignRoutes } from './routes/campaigns.js';
+import { registerIamRoutes } from './routes/iam.js';
+import { registerInventoryAndMediaRoutes } from './routes/inventory-and-media.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
@@ -50,6 +55,19 @@ const rollRequestSchema = z.object({
     .optional(),
 });
 
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  if (!cookieHeader) return {};
+  const out: Record<string, string> = {};
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = decodeURIComponent(part.slice(idx + 1).trim());
+    out[k] = v;
+  }
+  return out;
+}
+
 export async function startRpgDeskServer(options: StartServerOptions = {}) {
   const port = Number(options.port ?? process.env.PORT ?? 3000);
   const hostToken = options.hostControlToken ?? process.env.RPG_DESK_HOST_TOKEN ?? '';
@@ -70,20 +88,24 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     recentLogs.unshift(entry);
     if (recentLogs.length > 80) recentLogs.pop();
 
-    if (typeof process.send === 'function') {
+    if (hostToken && typeof process.send === 'function') {
       process.send({ type: 'server-log', payload: entry });
     }
   }
 
   const db = initDatabase(options.dataDir);
   let lastBackup: BackupInfo | null = getLatestBackup(db.backupsDir);
-  pushLog('info', 'db', `SQLite inicializado em modo WAL (mmap 512 MB) em ${db.dbPath}`);
+  pushLog('info', 'db', `SQLite pronto em modo WAL (mmap 512 MB) em ${db.dbPath}`);
 
   const app = Fastify({ logger: false });
   await app.register(fastifyCors, { origin: true, credentials: true });
   await app.register(fastifyCookie);
   await app.register(fastifyMultipart, {
-    limits: { fileSize: 60 * 1024 * 1024 }, // Up to 60MB high-res castle/continent maps
+    limits: { fileSize: 60 * 1024 * 1024 },
+  });
+
+  const io = new SocketIOServer(app.server, {
+    cors: { origin: true, credentials: true },
   });
 
   const lanEndpoints = discoverLanEndpoints(port);
@@ -128,7 +150,7 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
   }
 
-  // --- REST API Routes ---
+  // --- Service & Health Endpoints ---
   app.get('/api/health', async () => ({
     ok: true,
     name: 'RPG Desk Local Service',
@@ -141,11 +163,17 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     const token = req.headers['x-rpgdesk-host-token'];
     const headerVal = Array.isArray(token) ? token[0] : token;
     if (!isLocalOrAuthorizedHost(req.ip, headerVal)) {
-      return reply.code(403).send({ error: 'Apenas o computador Host (Mestre) pode disparar backups.' });
+      return reply
+        .code(403)
+        .send({ error: 'Apenas o computador Host (Mestre) pode disparar backups.' });
     }
     const info = await createHotBackupZip(db);
     lastBackup = info;
-    pushLog('info', 'backup', `Backup criado com sucesso: ${info.fileName} (${Math.round(info.sizeBytes / 1024)} KB)`);
+    pushLog(
+      'info',
+      'backup',
+      `Backup criado com sucesso: ${info.fileName} (${Math.round(info.sizeBytes / 1024)} KB)`
+    );
     io.emit('service:status', buildServiceStatus());
     return info;
   });
@@ -155,7 +183,9 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
   app.post('/api/dice/roll', async (req, reply) => {
     const parsed = rollRequestSchema.safeParse(req.body);
     if (!parsed.success) {
-      return reply.code(400).send({ error: 'Parâmetros de rolagem inválidos.', details: parsed.error.flatten() });
+      return reply
+        .code(400)
+        .send({ error: 'Parâmetros de rolagem inválidos.', details: parsed.error.flatten() });
     }
     try {
       const event = resolveHybridRoll(parsed.data);
@@ -175,7 +205,13 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     }
   });
 
-  // --- Serve Compiled Frontend SPA (Production / LAN Wi-Fi Mode) ---
+  // --- Stage 1 Domain Modules ---
+  registerIamRoutes(app, db, pushLog);
+  registerCampaignRoutes(app, db, io);
+  registerAdventureAndCreatureRoutes(app, db, io);
+  registerInventoryAndMediaRoutes(app, db, io);
+
+  // --- Serve Compiled Frontend SPA ---
   const clientDistDir = path.join(rootDir, 'dist', 'client');
   if (fs.existsSync(clientDistDir)) {
     await app.register(fastifyStatic, {
@@ -192,11 +228,7 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     });
   }
 
-  // --- Socket.IO Real-Time Hub ---
-  const io = new SocketIOServer(app.server, {
-    cors: { origin: true, credentials: true },
-  });
-
+  // --- Socket.IO Real-Time Hub (Presence + Adventure Rooms) ---
   io.on('connection', (socket) => {
     const ua = String(socket.handshake.headers['user-agent'] ?? '');
     const clientKind = String(socket.handshake.query.client ?? '');
@@ -205,14 +237,36 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
       clientKind === 'console' ? 'console' : isMobile ? 'mobile' : 'desktop';
     const rawIp = socket.handshake.address.replace('::ffff:', '');
 
+    // Resolve authenticated user from cookie or auth token if present
+    const cookies = parseCookieHeader(socket.handshake.headers.cookie);
+    const rawToken =
+      cookies[SESSION_COOKIE_NAME] ||
+      (typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '');
+
+    let authUser: { id: string; display_name: string; username: string } | undefined;
+    if (rawToken) {
+      authUser = db.sqlite
+        .prepare(
+          `SELECT p.id, p.display_name, p.username
+           FROM auth_sessions s
+           JOIN profiles p ON p.id = s.user_id
+           WHERE s.token_hash = ? AND s.expires_at > ? AND p.status = 'active'`
+        )
+        .get(hashSessionToken(rawToken), new Date().toISOString()) as
+        | { id: string; display_name: string; username: string }
+        | undefined;
+    }
+
     const device: ConnectedDevice = {
       socketId: socket.id,
       label:
         deviceType === 'console'
           ? 'Mini Console (Host)'
-          : isMobile
-            ? `Celular na Mesa (${rawIp})`
-            : `Navegador Desktop (${rawIp})`,
+          : authUser
+            ? `${authUser.display_name} (${isMobile ? 'Mobile' : 'Desktop'})`
+            : isMobile
+              ? `Celular na Mesa (${rawIp})`
+              : `Navegador Desktop (${rawIp})`,
       deviceType,
       ip: rawIp,
       connectedAt: new Date().toISOString(),
@@ -220,17 +274,34 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
 
     connectedDevices.set(socket.id, device);
     if (deviceType !== 'console') {
-      pushLog('info', 'ws', `Dispositivo conectado na mesa: ${device.label}`);
+      pushLog('info', 'ws', `Conectado: ${device.label}`);
     }
 
     socket.emit('service:status', buildServiceStatus());
     socket.emit('dice:history', recentRolls);
     io.emit('service:status', buildServiceStatus());
 
+    socket.on('adventure:join', (payload: { adventureId?: string }) => {
+      if (!authUser || !payload?.adventureId) return;
+      const adv = db.sqlite
+        .prepare('SELECT campaign_id FROM adventures WHERE id = ?')
+        .get(payload.adventureId) as { campaign_id: string } | undefined;
+      if (!adv) return;
+      if (getCampaignMemberRole(db, adv.campaign_id, authUser.id)) {
+        void socket.join(`adventure:${payload.adventureId}`);
+      }
+    });
+
+    socket.on('adventure:leave', (payload: { adventureId?: string }) => {
+      if (payload?.adventureId) {
+        void socket.leave(`adventure:${payload.adventureId}`);
+      }
+    });
+
     socket.on('disconnect', () => {
       connectedDevices.delete(socket.id);
       if (deviceType !== 'console') {
-        pushLog('info', 'ws', `Dispositivo desconectado: ${device.label}`);
+        pushLog('info', 'ws', `Desconectado: ${device.label}`);
       }
       io.emit('service:status', buildServiceStatus());
     });
@@ -239,7 +310,7 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
   await app.listen({ port, host: '0.0.0.0' });
   pushLog('info', 'server', `Serviço RPG Desk escutando na rede Wi-Fi em ${primaryLanUrl}`);
 
-  if (typeof process.send === 'function') {
+  if (hostToken && typeof process.send === 'function') {
     process.send({ type: 'server-ready', payload: buildServiceStatus() });
   }
 
@@ -268,7 +339,7 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
         lastBackup = info;
         pushLog('info', 'backup', `Backup criado pelo Console: ${info.fileName}`);
         io.emit('service:status', buildServiceStatus());
-        if (typeof process.send === 'function') {
+        if (hostToken && typeof process.send === 'function') {
           process.send({ type: 'backup-complete', payload: info });
         }
       });
@@ -278,7 +349,6 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
   return { app, io, db, shutdown, getStatus: buildServiceStatus };
 }
 
-// Run directly if invoked as main entry point
 const isMainModule =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

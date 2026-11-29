@@ -2,7 +2,7 @@
 
 /* ==========================================================================
    RPG Desk Design System — "Mesa Tática & Grimório Moderno"
-   Obsidiana & Luz de Tocha (Dark) / Pergaminho Tático (Light)
+   Responsive Desktop Monitor + Mobile Tabletop Ergonomics
    ========================================================================== */
 
 :root {
@@ -87,7 +87,6 @@
     --scrollbar-thumb: var(--scrollbar-thumb-dark);
   }
 
-  /* Modern CSS light-dark() driven by color-scheme */
   @supports (color: light-dark(white, black)) {
     --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
     --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
@@ -109,7 +108,6 @@
     --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
   }
 
-  /* MANDATORY base color-scheme + <meta name="color-scheme"> reflection */
   color-scheme: light dark;
 
   &:has(> head > meta[name="color-scheme"][content="dark"]) {
@@ -125,6 +123,25 @@
   --font-display: "Cinzel Variable", Georgia, "Times New Roman", serif;
   --font-sans: "Plus Jakarta Sans Variable", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", Consolas, monospace;
+
+  /* Pointer-Adaptive Target Size (WCAG 2.5.8 / 2.5.5) */
+  --target-size: 28px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+  /* Prevent unwanted iOS Safari viewport zoom when focusing inputs on mobile */
+  input:not([type="checkbox"], [type="radio"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+html {
+  scroll-padding-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 @supports not (scrollbar-color: auto) {
@@ -145,12 +162,43 @@
   box-sizing: border-box;
 }
 
+img,
+video {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
 body {
   margin: 0;
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
   color: var(--fg-primary);
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
+}
+
+:where(a, code) {
+  overflow-wrap: anywhere;
+}
+
+:where(h1, h2, h3) {
+  text-wrap: balance;
+}
+
+:where(p, li) {
+  text-wrap: pretty;
+}
+
+:where(
+  button,
+  select,
+  textarea,
+  input:not([type="checkbox"], [type="radio"]),
+  [role="button"],
+  nav a,
+  label:has(input[type="checkbox"], input[type="radio"])
+) {
+  min-block-size: var(--target-size);
 }
 
 .font-display {
@@ -162,7 +210,106 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Native Modal Dialog + Top-Layer Backdrop */
+/* ==========================================================================
+   Container-Query Driven Panels (Adapts to Desktop Split-Panes & Mobile!)
+   ========================================================================== */
+.cq-panel {
+  container: panel / inline-size;
+}
+
+.cq-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+@container panel (inline-size > 28rem) {
+  .cq-stat-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container panel (inline-size > 48rem) {
+  .cq-stat-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.cq-cards-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.85rem;
+}
+
+@container panel (inline-size > 34rem) {
+  .cq-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container panel (inline-size > 60rem) {
+  .cq-cards-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container panel (inline-size > 86rem) {
+  .cq-cards-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* ==========================================================================
+   Single-Row Scrollable Accessible Tabs (Never wraps onto messy rows)
+   ========================================================================== */
+.rpg-tablist {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 0.25rem;
+}
+
+.rpg-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.rpg-tab {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  padding: 0.65rem 1rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
+.rpg-tab:hover {
+  color: var(--fg-primary);
+}
+
+.rpg-tab[aria-selected="true"] {
+  color: var(--accent-amber);
+}
+
+.rpg-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--accent-amber);
+}
+
+/* ==========================================================================
+   Responsive Modal Dialog (Monitor-Aware on Desktop / Bottom-Sheet on Mobile)
+   ========================================================================== */
 dialog.rpg-dialog {
   margin: auto;
   padding: 0;
@@ -170,9 +317,38 @@ dialog.rpg-dialog {
   border-radius: 16px;
   background: var(--bg-surface);
   color: var(--fg-primary);
-  max-width: min(92vw, 480px);
-  width: 100%;
+  width: calc(100dvw - 2rem);
+  max-height: min(90dvh, 880px);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+dialog.rpg-dialog[data-size="sm"] {
+  max-width: 460px;
+}
+dialog.rpg-dialog[data-size="md"] {
+  max-width: 640px;
+}
+dialog.rpg-dialog[data-size="lg"] {
+  max-width: 860px;
+}
+dialog.rpg-dialog[data-size="xl"] {
+  max-width: 1120px;
+}
+
+@media (max-width: 639px) {
+  dialog.rpg-dialog {
+    margin: auto 0 0 0;
+    width: 100dvw;
+    max-width: 100dvw !important;
+    max-height: 92dvh;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 dialog.rpg-dialog::backdrop {
@@ -180,7 +356,110 @@ dialog.rpg-dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 
-/* Memory Decay Blur Effect */
+/* ==========================================================================
+   Native Scroll-Snap Swipeable Mobile Navigation Drawer
+   ========================================================================== */
+dialog.rpg-nav-drawer {
+  --drawer-width: min(20rem, 82dvw, calc(100dvw - 24px));
+  --drawer-backdrop: 0;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+
+dialog.rpg-nav-drawer::backdrop {
+  background: #000;
+  opacity: calc(var(--drawer-backdrop) * 0.6);
+}
+
+.rpg-drawer-scroller {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--drawer-width) 100%;
+  overflow-x: scroll;
+  overscroll-behavior: none;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+
+.rpg-drawer-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rpg-drawer-scroller {
+    scroll-behavior: smooth;
+  }
+}
+
+.rpg-drawer-scroller::after {
+  content: "";
+  scroll-snap-align: end;
+  scroll-initial-target: nearest;
+}
+
+.rpg-drawer-sheet {
+  display: flex;
+  flex-direction: column;
+  height: 100svh;
+  background: var(--bg-surface);
+  color: var(--fg-primary);
+  border-right: 1px solid var(--border-strong);
+  overflow-y: auto;
+  scroll-snap-align: start;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@supports (animation-timeline: scroll()) {
+  @property --drawer-backdrop {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+  }
+
+  dialog.rpg-nav-drawer {
+    timeline-scope: --drawer-fade;
+    animation: fade-rpg-drawer linear both;
+    animation-timeline: --drawer-fade;
+  }
+
+  .rpg-drawer-scroller {
+    scroll-timeline: --drawer-fade x;
+  }
+
+  @keyframes fade-rpg-drawer {
+    0% {
+      --drawer-backdrop: 1;
+    }
+    100% {
+      --drawer-backdrop: 0;
+    }
+  }
+}
+
+/* Safe-Area Fixed Mobile Bottom Navigation Bar */
+.rpg-mobile-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid var(--border-subtle);
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
 .memory-blur-fragment {
   filter: blur(3.8px);
   background: var(--bg-elevated);

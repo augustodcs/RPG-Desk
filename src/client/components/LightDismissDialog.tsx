@@ -6,18 +6,20 @@ interface LightDismissDialogProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
   children: React.ReactNode;
 }
 
 /**
  * Accessible native <dialog> modal using `closedby="any"` + showModal()
- * with coordinate boundary click fallback for browsers without `closedBy` (e.g. iOS Safari).
+ * Adapts to Desktop monitor sizes (`sm`..`xl`) and docks as a Bottom Sheet on Mobile.
  */
 export function LightDismissDialog({
   open,
   onClose,
   title,
   subtitle,
+  size = 'sm',
   children,
 }: LightDismissDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -43,7 +45,6 @@ export function LightDismissDialog({
     };
     dialog.addEventListener('close', handleClose);
 
-    // Fallback for browsers without HTMLDialogElement.prototype.closedBy
     let cleanupBackdropClick: (() => void) | undefined;
     if (!('closedBy' in HTMLDialogElement.prototype)) {
       const onBackdropClick = (event: MouseEvent) => {
@@ -70,17 +71,18 @@ export function LightDismissDialog({
   return (
     <dialog
       ref={dialogRef}
+      data-size={size}
       className="rpg-dialog"
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="p-5 flex flex-col gap-4">
+      <div className="flex flex-col max-h-[inherit]">
         <div
-          className="flex items-start justify-between gap-3 pb-3 border-b"
+          className="px-5 pt-4 pb-3 border-b flex items-start justify-between gap-3 shrink-0"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div>
-            <h2 id={titleId} className="font-display text-base font-bold tracking-wide m-0">
+            <h2 id={titleId} className="font-display text-base md:text-lg font-bold tracking-wide m-0">
               {title}
             </h2>
             {subtitle && (
@@ -93,17 +95,17 @@ export function LightDismissDialog({
             type="button"
             onClick={() => dialogRef.current?.close()}
             aria-label="Fechar janela"
-            className="p-1.5 rounded-lg border cursor-pointer transition-opacity hover:opacity-80"
+            className="p-2 rounded-lg border cursor-pointer transition-opacity hover:opacity-80 shrink-0"
             style={{
               background: 'var(--bg-elevated)',
               borderColor: 'var(--border-subtle)',
               color: 'var(--fg-secondary)',
             }}
           >
-            <X size={16} />
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
-        {children}
+        <div className="p-5 overflow-y-auto">{children}</div>
       </div>
     </dialog>
   );
