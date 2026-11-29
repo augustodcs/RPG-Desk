@@ -9,6 +9,7 @@ import {
   Plus,
   Send,
   Sparkles,
+  Swords,
   Unlock,
   XCircle,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import type {
   ResolvedTableRollPayload,
   Stage2SupplementPayload,
 } from '@shared/etapa2-types.ts';
+import type { Stage3SupplementPayload } from '@shared/etapa3-types.ts';
 import type { ActionCategory, DieType, VisibilityScope } from '@shared/types.ts';
 import { apiFetch } from '../../lib/api.ts';
 import { DiceIcon } from '../icons/RpgIcons.tsx';
@@ -38,6 +40,7 @@ const CATEGORY_LABELS: Record<ActionCategory, string> = {
 interface LiveSidePanelProps {
   workspace: AdventureWorkspacePayload;
   stage2: Stage2SupplementPayload;
+  stage3?: Stage3SupplementPayload | null;
   currentUserId: string;
   selectedCreatureId: string | null;
   forcedTab?: 'dice' | 'interactions' | 'turns_weather';
@@ -47,6 +50,7 @@ interface LiveSidePanelProps {
 export function LiveSidePanel({
   workspace,
   stage2,
+  stage3,
   currentUserId,
   selectedCreatureId,
   forcedTab,
@@ -112,6 +116,9 @@ export function LiveSidePanel({
   const [newEnvOpen, setNewEnvOpen] = useState(false);
   const [envPresetId, setEnvPresetId] = useState(stage2.modifierPresets[0]?.id ?? '');
   const [envMandatory, setEnvMandatory] = useState(true);
+
+  const [initAddCreatureId, setInitAddCreatureId] = useState('');
+  const [initAddScore, setInitAddScore] = useState('12');
 
   const currentInteraction =
     stage2.interactions.find((i) => i.id === activeInteractionId) ??
@@ -808,10 +815,154 @@ export function LiveSidePanel({
       )}
 
       {/* ====================================================================
-          TAB 3: TURN LOCKS, WEATHER/ENVIRONMENTS & ACTIVE EFFECTS
+          TAB 3: INITIATIVE, TURN LOCKS, WEATHER/ENVIRONMENTS & ACTIVE EFFECTS
          ==================================================================== */}
       {activeTab === 'turns_weather' && (
         <div className="flex flex-col gap-4">
+          {/* Combat Initiative Tracker */}
+          <div className="flex flex-col gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <strong className="flex items-center gap-1.5">
+                <Swords size={14} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
+                <span>
+                  Rastreador de Iniciativa
+                  {stage3?.activeTurnTracker ? ` (Rodada #${stage3.activeTurnTracker.roundNumber})` : ''}
+                </span>
+              </strong>
+
+              {isGm && !stage3?.activeTurnTracker && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void apiFetch(`/api/adventures/${workspace.adventure.id}/initiative/start`, {
+                      method: 'POST',
+                      json: { mapId: stage3?.activeSceneMapId ?? null },
+                    }).then(() => onRefresh())
+                  }
+                  className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
+                  style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+                >
+                  Iniciar Combate
+                </button>
+              )}
+
+              {isGm && stage3?.activeTurnTracker && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void apiFetch(`/api/adventures/${workspace.adventure.id}/initiative/next`, {
+                        method: 'POST',
+                        json: {},
+                      }).then(() => onRefresh())
+                    }
+                    className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
+                    style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+                  >
+                    Próximo Turno
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void apiFetch(`/api/adventures/${workspace.adventure.id}/initiative/end`, {
+                        method: 'POST',
+                        json: {},
+                      }).then(() => onRefresh())
+                    }
+                    className="px-2 py-1 rounded-lg border cursor-pointer"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+                  >
+                    Encerrar
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!stage3?.activeTurnTracker ? (
+              <span style={{ color: 'var(--fg-muted)' }}>
+                Fora de combate em turnos (exploração livre).
+              </span>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {stage3.activeTurnTracker.participants.map((p, idx) => {
+                  const isCurrent = idx === stage3.activeTurnTracker!.currentTurnIndex;
+                  return (
+                    <div
+                      key={p.id}
+                      className="px-3 py-2 rounded-xl border flex items-center justify-between gap-2"
+                      style={{
+                        background: isCurrent ? 'var(--accent-amber-soft)' : 'var(--bg-elevated)',
+                        borderColor: isCurrent ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                      }}
+                    >
+                      <span className="font-semibold flex items-center gap-1.5">
+                        {isCurrent && <span style={{ color: 'var(--accent-amber)' }}>▶</span>}
+                        <span>{p.creatureName}</span>
+                        {p.hasActed && !isCurrent && (
+                          <span className="text-[10px]" style={{ color: 'var(--fg-muted)' }}>
+                            (agiu)
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono-tabular font-bold" style={{ color: 'var(--accent-amber)' }}>
+                        Inic. {p.initiativeScore}
+                      </span>
+                    </div>
+                  );
+                })}
+
+                {isGm && workspace.creatures.length > 0 && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <select
+                      aria-label="Criatura para adicionar ou ajustar iniciativa"
+                      value={initAddCreatureId || workspace.creatures[0]!.id}
+                      onChange={(e) => setInitAddCreatureId(e.target.value)}
+                      className="flex-1 px-2 py-1 rounded-lg border"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      {workspace.creatures
+                        .filter((c) => c.kind !== 'monster_template')
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      type="number"
+                      aria-label="Valor de iniciativa"
+                      value={initAddScore}
+                      onChange={(e) => setInitAddScore(e.target.value)}
+                      className="w-14 px-2 py-1 rounded-lg border font-mono-tabular text-center"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cid = initAddCreatureId || workspace.creatures[0]?.id;
+                        if (!cid) return;
+                        void apiFetch(
+                          `/api/adventures/${workspace.adventure.id}/initiative/participants`,
+                          {
+                            method: 'POST',
+                            json: {
+                              creatureId: cid,
+                              initiativeScore: Number(initAddScore) || 10,
+                            },
+                          }
+                        ).then(() => onRefresh());
+                      }}
+                      className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                    >
+                      Definir
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Prolonged Turn Locks */}
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">

@@ -11,6 +11,7 @@ import {
   History,
   PackagePlus,
   Plus,
+  Swords,
 } from 'lucide-react';
 import { CLOCK_SCALE_LABELS, formatInGameTick } from '@shared/engine/memory.ts';
 import type {
@@ -21,18 +22,21 @@ import type {
   ItemRecord,
 } from '@shared/etapa1-types.ts';
 import type { Stage2SupplementPayload } from '@shared/etapa2-types.ts';
+import type { Stage3SupplementPayload } from '@shared/etapa3-types.ts';
 import type { ClockScale, VisibilityScope } from '@shared/types.ts';
 import { AppShell } from '../components/AppShell.tsx';
 import { CreatureSheetPanel } from '../components/adventure/CreatureSheetPanel.tsx';
 import { LiveSidePanel } from '../components/adventure/LiveSidePanel.tsx';
+import { MapWorkspacePanel } from '../components/adventure/MapWorkspacePanel.tsx';
 import { MuralAndChroniclePanel } from '../components/adventure/MuralAndChroniclePanel.tsx';
 import { TurnConferenceModal } from '../components/adventure/TurnConferenceModal.tsx';
 import { LightDismissDialog } from '../components/LightDismissDialog.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiFetch, uploadMediaFile } from '../lib/api.ts';
 
-type CenterMode = 'sheets' | 'mural' | 'chronicle' | 'containers';
+type CenterMode = 'map' | 'sheets' | 'mural' | 'chronicle' | 'containers';
 type MobileMode =
+  | 'map'
   | 'sheet'
   | 'dice'
   | 'interactions'
@@ -48,12 +52,13 @@ export function AdventureStage1Page() {
 
   const [workspace, setWorkspace] = useState<AdventureWorkspacePayload | null>(null);
   const [stage2, setStage2] = useState<Stage2SupplementPayload | null>(null);
+  const [stage3, setStage3] = useState<Stage3SupplementPayload | null>(null);
   const [selectedCreatureId, setSelectedCreatureId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
 
   // Desktop Center Switcher vs Mobile Ergonomic Switcher
-  const [centerMode, setCenterMode] = useState<CenterMode>('sheets');
-  const [mobileMode, setMobileMode] = useState<MobileMode>('sheet');
+  const [centerMode, setCenterMode] = useState<CenterMode>('map');
+  const [mobileMode, setMobileMode] = useState<MobileMode>('map');
   const [rosterFilter, setRosterFilter] = useState<'all' | CreatureKind>('all');
 
   // Turn Conference Modal
@@ -101,12 +106,14 @@ export function AdventureStage1Page() {
 
   const loadAll = useCallback(async () => {
     if (!adventureId) return;
-    const [wsData, s2Data] = await Promise.all([
+    const [wsData, s2Data, s3Data] = await Promise.all([
       apiFetch<AdventureWorkspacePayload>(`/api/adventures/${adventureId}/workspace`),
       apiFetch<Stage2SupplementPayload>(`/api/adventures/${adventureId}/stage2`),
+      apiFetch<Stage3SupplementPayload>(`/api/adventures/${adventureId}/stage3`),
     ]);
     setWorkspace(wsData);
     setStage2(s2Data);
+    setStage3(s3Data);
 
     setSelectedCreatureId((prev) => {
       if (prev && wsData.creatures.some((c) => c.id === prev)) return prev;
@@ -317,9 +324,9 @@ export function AdventureStage1Page() {
     setHistoryRecords(list);
   }
 
-  if (!workspace || !stage2) {
+  if (!workspace || !stage2 || !stage3) {
     return (
-      <AppShell title="Carregando Mesa ao Vivo..." subtitle="Sincronizando relógio, fichas e sessão">
+      <AppShell title="Carregando Mesa ao Vivo..." subtitle="Sincronizando mapas, relógio, fichas e sessão">
         <div className="text-xs" style={{ color: 'var(--fg-muted)' }}>
           Carregando...
         </div>
@@ -329,6 +336,10 @@ export function AdventureStage1Page() {
 
   const activeEnvironments = stage2.environmentStates.filter((e) => e.isActive);
   const lostItems = workspace.items.filter((it) => it.containerType === 'lost_destroyed');
+  const activeTracker = stage3.activeTurnTracker;
+  const currentTurnParticipant = activeTracker
+    ? (activeTracker.participants[activeTracker.currentTurnIndex] ?? null)
+    : null;
 
   const renderContainersSection = () => (
     <section
@@ -620,8 +631,24 @@ export function AdventureStage1Page() {
           )}
         </div>
 
-        {/* Active Weather Badges */}
+        {/* Active Initiative Turn + Weather Badges */}
         <div className="flex flex-wrap items-center gap-2">
+          {activeTracker && currentTurnParticipant && (
+            <span
+              className="px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--accent-amber)',
+                color: 'var(--accent-amber)',
+              }}
+            >
+              <Swords size={14} aria-hidden="true" />
+              <span>
+                Turno: {currentTurnParticipant.creatureName} (R{activeTracker.roundNumber})
+              </span>
+            </span>
+          )}
+
           {activeEnvironments.length === 0 ? (
             <span className="px-2.5 py-1 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}>
               Clima Estável
@@ -651,6 +678,7 @@ export function AdventureStage1Page() {
       <div className="lg:hidden rpg-tablist" role="tablist" aria-label="Abas da mesa mobile">
         {(
           [
+            { id: 'map', label: `Mapa (${stage3.maps.length})` },
             { id: 'sheet', label: 'Ficha' },
             { id: 'dice', label: `Dados (${stage2.rollRequests.length})` },
             { id: 'interactions', label: 'NPCs & Troca' },
@@ -683,6 +711,20 @@ export function AdventureStage1Page() {
 
       {/* MOBILE EXCLUSIVE CONTENT RENDERING (`< lg`) */}
       <div className="lg:hidden">
+        {mobileMode === 'map' && (
+          <MapWorkspacePanel
+            workspace={workspace}
+            stage2={stage2}
+            stage3={stage3}
+            currentUserId={user?.id ?? ''}
+            onRefresh={loadAll}
+            onOpenCreatureSheet={(cid) => {
+              setSelectedCreatureId(cid);
+              setMobileMode('sheet');
+            }}
+          />
+        )}
+
         {mobileMode === 'sheet' &&
           (activeCreature ? (
             <CreatureSheetPanel
@@ -711,6 +753,7 @@ export function AdventureStage1Page() {
           <LiveSidePanel
             workspace={workspace}
             stage2={stage2}
+            stage3={stage3}
             currentUserId={user?.id ?? ''}
             selectedCreatureId={selectedCreatureId}
             forcedTab={mobileMode}
@@ -783,6 +826,15 @@ export function AdventureStage1Page() {
             <button
               type="button"
               role="tab"
+              aria-selected={centerMode === 'map'}
+              onClick={() => setCenterMode('map')}
+              className="rpg-tab"
+            >
+              <span>Mapa Macro &amp; Tático ({stage3.maps.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={centerMode === 'sheets'}
               onClick={() => setCenterMode('sheets')}
               className="rpg-tab"
@@ -817,6 +869,20 @@ export function AdventureStage1Page() {
               <span>Baús &amp; Espólio ({workspace.lootContainers.length})</span>
             </button>
           </div>
+
+          {centerMode === 'map' && (
+            <MapWorkspacePanel
+              workspace={workspace}
+              stage2={stage2}
+              stage3={stage3}
+              currentUserId={user?.id ?? ''}
+              onRefresh={loadAll}
+              onOpenCreatureSheet={(cid) => {
+                setSelectedCreatureId(cid);
+                setCenterMode('sheets');
+              }}
+            />
+          )}
 
           {centerMode === 'sheets' && (
             <div className="flex flex-col gap-4">
@@ -931,6 +997,7 @@ export function AdventureStage1Page() {
           <LiveSidePanel
             workspace={workspace}
             stage2={stage2}
+            stage3={stage3}
             currentUserId={user?.id ?? ''}
             selectedCreatureId={selectedCreatureId}
             onRefresh={loadAll}

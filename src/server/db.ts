@@ -828,6 +828,148 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
     });
   }
 
+  // Migration 004: Stage 3 (Multi-Perspective Macro & Tactical Maps, Grid Calibration, Cell Overrides, Walls/Doors, Tokens, Mounts, Lights, Spatial Memory & Initiative)
+  const hasMig4 = sqlite.prepare('SELECT version FROM schema_migrations WHERE version = 4').get();
+  if (!hasMig4) {
+    runTransaction(() => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS maps (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          map_type TEXT NOT NULL CHECK (map_type IN ('macro', 'tactical')),
+          image_url TEXT,
+          width_px INTEGER NOT NULL DEFAULT 1440,
+          height_px INTEGER NOT NULL DEFAULT 960,
+          grid_size_px REAL NOT NULL DEFAULT 60,
+          grid_offset_x_px REAL NOT NULL DEFAULT 0,
+          grid_offset_y_px REAL NOT NULL DEFAULT 0,
+          grid_cols INTEGER NOT NULL DEFAULT 24,
+          grid_rows INTEGER NOT NULL DEFAULT 16,
+          grid_style TEXT NOT NULL DEFAULT '{"color":"#f59e0b","opacity":0.32,"visible":true}',
+          meters_per_cell REAL NOT NULL DEFAULT 1.5,
+          occupation_mode TEXT NOT NULL DEFAULT 'blocked' CHECK (occupation_mode IN ('blocked', 'free')),
+          ambient_light TEXT NOT NULL DEFAULT 'bright' CHECK (ambient_light IN ('bright', 'dim', 'dark')),
+          is_active_scene INTEGER NOT NULL DEFAULT 0,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS map_visibility_grants (
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+          PRIMARY KEY (map_id, user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS map_cell_overrides (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          cell_x INTEGER NOT NULL,
+          cell_y INTEGER NOT NULL,
+          is_blocked INTEGER NOT NULL DEFAULT 0,
+          blocks_light INTEGER NOT NULL DEFAULT 0,
+          environment_state_id TEXT REFERENCES environment_states(id) ON DELETE SET NULL,
+          notes TEXT,
+          UNIQUE(map_id, cell_x, cell_y)
+        );
+
+        CREATE TABLE IF NOT EXISTS map_macro_knowledge (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+          revealed_shapes TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(map_id, user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS map_tokens (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          creature_id TEXT NOT NULL REFERENCES creatures(id) ON DELETE CASCADE,
+          x_cell REAL NOT NULL DEFAULT 0,
+          y_cell REAL NOT NULL DEFAULT 0,
+          size_footprint REAL NOT NULL DEFAULT 1,
+          mounted_on_token_id TEXT REFERENCES map_tokens(id) ON DELETE SET NULL,
+          is_hidden INTEGER NOT NULL DEFAULT 0,
+          elevation INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(map_id, creature_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS map_walls (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          x1 REAL NOT NULL,
+          y1 REAL NOT NULL,
+          x2 REAL NOT NULL,
+          y2 REAL NOT NULL,
+          blocks_light INTEGER NOT NULL DEFAULT 1,
+          blocks_movement INTEGER NOT NULL DEFAULT 1,
+          is_door INTEGER NOT NULL DEFAULT 0,
+          is_open INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS map_light_sources (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          attached_token_id TEXT REFERENCES map_tokens(id) ON DELETE CASCADE,
+          attached_item_id TEXT REFERENCES items(id) ON DELETE CASCADE,
+          label TEXT NOT NULL DEFAULT 'Fonte de Luz',
+          x_cell REAL,
+          y_cell REAL,
+          bright_radius_cells REAL NOT NULL DEFAULT 4,
+          dim_radius_cells REAL NOT NULL DEFAULT 6,
+          color TEXT NOT NULL DEFAULT '#fbbf24',
+          effect_id TEXT REFERENCES active_effects(id) ON DELETE SET NULL,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS map_explored_cells (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+          explored_cells TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(map_id, user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS turn_trackers (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          map_id TEXT REFERENCES maps(id) ON DELETE SET NULL,
+          round_number INTEGER NOT NULL DEFAULT 1,
+          current_turn_index INTEGER NOT NULL DEFAULT 0,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS turn_participants (
+          id TEXT PRIMARY KEY,
+          tracker_id TEXT NOT NULL REFERENCES turn_trackers(id) ON DELETE CASCADE,
+          creature_id TEXT NOT NULL REFERENCES creatures(id) ON DELETE CASCADE,
+          initiative_score REAL NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          has_acted INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(tracker_id, creature_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_maps_adventure ON maps(adventure_id, is_active_scene DESC);
+        CREATE INDEX IF NOT EXISTS idx_map_cells_lookup ON map_cell_overrides(map_id, cell_x, cell_y);
+        CREATE INDEX IF NOT EXISTS idx_map_tokens_lookup ON map_tokens(map_id, creature_id);
+        CREATE INDEX IF NOT EXISTS idx_map_walls_lookup ON map_walls(map_id);
+        CREATE INDEX IF NOT EXISTS idx_map_lights_lookup ON map_light_sources(map_id, is_active);
+        CREATE INDEX IF NOT EXISTS idx_turn_trackers_active ON turn_trackers(adventure_id, is_active);
+      `);
+
+      sqlite
+        .prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)')
+        .run(4, '004_etapa3_maps_tokens_vision_initiative');
+    });
+  }
+
   // Idempotent Seed: Official Old Dragon System Preset
   const existingPreset = sqlite
     .prepare('SELECT id FROM rule_templates WHERE id = ?')

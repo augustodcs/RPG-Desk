@@ -26,6 +26,7 @@ import { registerCampaignRoutes } from './routes/campaigns.js';
 import { registerClockWeatherMemoriesRoutes } from './routes/clock-weather-memories.js';
 import { registerIamRoutes } from './routes/iam.js';
 import { registerInventoryAndMediaRoutes } from './routes/inventory-and-media.js';
+import { registerMapsAndCombatRoutes } from './routes/maps-and-combat.js';
 import { registerSessionMuralInteractionsDiceRoutes } from './routes/session-mural-interactions-dice.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -207,13 +208,14 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
     }
   });
 
-  // --- Stage 1 & Stage 2 Domain Modules ---
+  // --- Stage 1, Stage 2 & Stage 3 Domain Modules ---
   registerIamRoutes(app, db, pushLog);
   registerCampaignRoutes(app, db, io);
   registerAdventureAndCreatureRoutes(app, db, io);
   registerInventoryAndMediaRoutes(app, db, io);
   registerClockWeatherMemoriesRoutes(app, db, io);
   registerSessionMuralInteractionsDiceRoutes(app, db, io);
+  registerMapsAndCombatRoutes(app, db, io);
 
   // --- Serve Compiled Frontend SPA ---
   const clientDistDir = path.join(rootDir, 'dist', 'client');

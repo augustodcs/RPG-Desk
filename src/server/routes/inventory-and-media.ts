@@ -519,6 +519,9 @@ export function registerInventoryAndMediaRoutes(
             "UPDATE active_effects SET status = 'removed_manually', ended_reason = 'Luz apagada manualmente' WHERE target_type = 'item' AND target_id = ? AND status = 'active'"
           )
           .run(itemId);
+        db.sqlite
+          .prepare('UPDATE map_light_sources SET is_active = ? WHERE attached_item_id = ?')
+          .run(d.lightLit ? 1 : 0, itemId);
 
         if (d.lightLit && nextLightJson) {
           const parsedLight = JSON.parse(nextLightJson) as LightSourceConfig;

@@ -824,6 +824,15 @@ export function registerClockWeatherMemoriesRoutes(
               .prepare('UPDATE items SET light_config = ? WHERE id = ?')
               .run(JSON.stringify(cfg), String(eff.target_id));
           }
+          db.sqlite
+            .prepare('UPDATE map_light_sources SET is_active = 0 WHERE attached_item_id = ? OR effect_id = ?')
+            .run(String(eff.target_id), String(eff.id));
+        }
+
+        if (eff.target_type === 'map_light') {
+          db.sqlite
+            .prepare('UPDATE map_light_sources SET is_active = 0 WHERE id = ? OR effect_id = ?')
+            .run(String(eff.target_id), String(eff.id));
         }
 
         if (eff.target_type === 'creature_link') {
