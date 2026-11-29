@@ -45,26 +45,37 @@ export function LightDismissDialog({
     };
     dialog.addEventListener('close', handleClose);
 
-    let cleanupBackdropClick: (() => void) | undefined;
+    let cleanupBackdropPointer: (() => void) | undefined;
     if (!('closedBy' in HTMLDialogElement.prototype)) {
-      const onBackdropClick = (event: MouseEvent) => {
-        if (event.target !== dialog) return;
+      const isOutside = (event: PointerEvent) => {
         const rect = dialog.getBoundingClientRect();
-        const isDialogContent =
-          rect.top <= event.clientY &&
-          event.clientY <= rect.top + rect.height &&
-          rect.left <= event.clientX &&
-          event.clientX <= rect.left + rect.width;
-        if (isDialogContent) return;
-        dialog.close();
+        return (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        );
       };
-      dialog.addEventListener('click', onBackdropClick);
-      cleanupBackdropClick = () => dialog.removeEventListener('click', onBackdropClick);
+      let pressedOutside = false;
+      const onPointerDown = (event: PointerEvent) => {
+        pressedOutside = isOutside(event);
+      };
+      const onPointerUp = (event: PointerEvent) => {
+        if (pressedOutside && isOutside(event)) {
+          dialog.close();
+        }
+      };
+      dialog.addEventListener('pointerdown', onPointerDown);
+      dialog.addEventListener('pointerup', onPointerUp);
+      cleanupBackdropPointer = () => {
+        dialog.removeEventListener('pointerdown', onPointerDown);
+        dialog.removeEventListener('pointerup', onPointerUp);
+      };
     }
 
     return () => {
       dialog.removeEventListener('close', handleClose);
-      cleanupBackdropClick?.();
+      cleanupBackdropPointer?.();
     };
   }, [onClose]);
 
@@ -82,9 +93,9 @@ export function LightDismissDialog({
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div>
-            <h2 id={titleId} className="font-display text-base md:text-lg font-bold tracking-wide m-0">
+            <h1 id={titleId} className="font-display text-base md:text-lg font-bold tracking-wide m-0">
               {title}
-            </h2>
+            </h1>
             {subtitle && (
               <p className="text-xs m-0 mt-1" style={{ color: 'var(--fg-muted)' }}>
                 {subtitle}

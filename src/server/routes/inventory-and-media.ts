@@ -512,6 +512,37 @@ export function registerInventoryAndMediaRoutes(
           itemId
         );
 
+      // Sync Torch / Light Source active_effect timer with Canonical Clock!
+      if (d.lightLit !== undefined && Boolean(item.is_light_source)) {
+        db.sqlite
+          .prepare(
+            "UPDATE active_effects SET status = 'removed_manually', ended_reason = 'Luz apagada manualmente' WHERE target_type = 'item' AND target_id = ? AND status = 'active'"
+          )
+          .run(itemId);
+
+        if (d.lightLit && nextLightJson) {
+          const parsedLight = JSON.parse(nextLightJson) as LightSourceConfig;
+          const dur = parsedLight.durationSeconds ?? 3600;
+          const curTick = Number(adv.current_tick ?? 0);
+          db.sqlite
+            .prepare(
+              `INSERT INTO active_effects (
+                id, adventure_id, name, description, category, target_type, target_id,
+                duration_type, duration_ticks, started_at_tick, expires_at_tick, status, visibility_scope
+              ) VALUES (?, ?, ?, 'Fonte de luz acesa ligada ao relógio', 'light', 'item', ?, 'finite', ?, ?, ?, 'active', 'public')`
+            )
+            .run(
+              crypto.randomUUID(),
+              adv.id,
+              `🔥 ${d.name ?? String(item.name)}`,
+              itemId,
+              dur,
+              curTick,
+              curTick + dur
+            );
+        }
+      }
+
       if (isGm && (d.visibilityScope !== undefined || d.grantedUserIds !== undefined)) {
         syncEntityGrants(
           db,

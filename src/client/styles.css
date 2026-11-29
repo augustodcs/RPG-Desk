@@ -199,6 +199,7 @@ body {
   label:has(input[type="checkbox"], input[type="radio"])
 ) {
   min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
 }
 
 .font-display {
@@ -262,6 +263,18 @@ body {
 /* ==========================================================================
    Single-Row Scrollable Accessible Tabs (Never wraps onto messy rows)
    ========================================================================== */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .rpg-tablist {
   display: flex;
   overflow-x: auto;
@@ -269,6 +282,43 @@ body {
   scroll-snap-type: inline proximity;
   border-bottom: 1px solid var(--border-subtle);
   gap: 0.25rem;
+}
+
+@supports (animation-timeline: scroll()) {
+  .rpg-tablist {
+    --fade-size: 2.25rem;
+    scroll-padding-inline: var(--fade-size);
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: reveal-tab-fade-start linear both, hide-tab-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+
+  @keyframes reveal-tab-fade-start {
+    to {
+      --fade-start: var(--fade-size);
+    }
+  }
+
+  @keyframes hide-tab-fade-end {
+    from {
+      --fade-end: var(--fade-size);
+    }
+  }
+}
+
+@supports not (animation-timeline: scroll()) {
+  .rpg-tablist {
+    background:
+      linear-gradient(to right, var(--bg-surface) 30%, transparent) left / 2rem 100% no-repeat local,
+      linear-gradient(to left, var(--bg-surface) 30%, transparent) right / 2rem 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.18), transparent) left / 0.65rem 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.18), transparent) right / 0.65rem 100% no-repeat scroll,
+      var(--bg-surface);
+  }
 }
 
 .rpg-tablist::-webkit-scrollbar {
@@ -349,6 +399,15 @@ dialog.rpg-dialog[data-size="xl"] {
     border-bottom: none;
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 dialog.rpg-dialog::backdrop {

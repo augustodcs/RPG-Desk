@@ -539,6 +539,295 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
     });
   }
 
+  // Migration 003: Stage 2 (Sessions, Mural, Chronicle, Weather/Effects, Turn Locks, Summaries, Memories, Interactions, Roll Requests)
+  const hasMig3 = sqlite.prepare('SELECT version FROM schema_migrations WHERE version = 3').get();
+  if (!hasMig3) {
+    runTransaction(() => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS sessions (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          session_number INTEGER NOT NULL DEFAULT 1,
+          title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'live' CHECK (status IN ('planned', 'live', 'ended')),
+          in_game_start_tick INTEGER NOT NULL DEFAULT 0,
+          in_game_end_tick INTEGER,
+          chronicle_summary TEXT NOT NULL DEFAULT '',
+          started_at TEXT,
+          ended_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS session_logs (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          channel TEXT NOT NULL CHECK (channel IN ('narrative', 'dice_log', 'system')),
+          author_user_id TEXT NOT NULL REFERENCES profiles(id),
+          creature_id TEXT REFERENCES creatures(id) ON DELETE SET NULL,
+          content TEXT NOT NULL,
+          payload TEXT,
+          in_game_tick INTEGER NOT NULL DEFAULT 0,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS mural_posts (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          post_type TEXT NOT NULL CHECK (post_type IN ('scene_image', 'shared_item', 'house_rule', 'announcement')),
+          title TEXT NOT NULL,
+          content TEXT NOT NULL DEFAULT '',
+          image_url TEXT,
+          linked_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+          is_pinned INTEGER NOT NULL DEFAULT 0,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          author_user_id TEXT NOT NULL REFERENCES profiles(id),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS modifier_presets (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT REFERENCES adventures(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          category TEXT NOT NULL CHECK (category IN ('weather', 'terrain', 'buff', 'debuff', 'status')),
+          description TEXT NOT NULL DEFAULT '',
+          default_stat_modifiers TEXT NOT NULL DEFAULT '[]',
+          default_action_modifiers TEXT NOT NULL DEFAULT '{}',
+          is_system_preset INTEGER NOT NULL DEFAULT 0,
+          created_by TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS environment_states (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          map_id TEXT,
+          preset_id TEXT REFERENCES modifier_presets(id) ON DELETE SET NULL,
+          name TEXT NOT NULL,
+          category TEXT NOT NULL CHECK (category IN ('weather', 'terrain', 'ambient')),
+          description TEXT NOT NULL DEFAULT '',
+          default_stat_modifiers TEXT NOT NULL DEFAULT '[]',
+          default_action_modifiers TEXT NOT NULL DEFAULT '{}',
+          is_mandatory INTEGER NOT NULL DEFAULT 1,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS active_effects (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL CHECK (category IN ('weather', 'terrain', 'buff', 'debuff', 'condition', 'light', 'control')),
+          target_type TEXT NOT NULL CHECK (target_type IN ('creature', 'creature_link', 'map_light', 'item')),
+          target_id TEXT NOT NULL,
+          source_environment_id TEXT REFERENCES environment_states(id) ON DELETE CASCADE,
+          preset_id TEXT REFERENCES modifier_presets(id) ON DELETE SET NULL,
+          stat_modifiers TEXT NOT NULL DEFAULT '[]',
+          action_modifiers TEXT NOT NULL DEFAULT '{}',
+          duration_type TEXT NOT NULL DEFAULT 'unlimited' CHECK (duration_type IN ('finite', 'unlimited')),
+          duration_ticks INTEGER,
+          started_at_tick INTEGER NOT NULL DEFAULT 0,
+          expires_at_tick INTEGER,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'removed_manually')),
+          ended_reason TEXT,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS turn_locks (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          creature_id TEXT NOT NULL REFERENCES creatures(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          player_visible_status TEXT NOT NULL,
+          gm_notes TEXT,
+          pending_outcome_text TEXT,
+          total_turns INTEGER NOT NULL CHECK (total_turns >= 1),
+          completed_turns INTEGER NOT NULL DEFAULT 0,
+          bound_clock_scale TEXT,
+          locks_map_movement INTEGER NOT NULL DEFAULT 1,
+          locks_actions INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ready_to_reveal', 'completed', 'cancelled')),
+          outcome_revealed INTEGER NOT NULL DEFAULT 0,
+          created_by TEXT NOT NULL REFERENCES profiles(id),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          completed_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS turn_summaries (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          steps_advanced INTEGER NOT NULL,
+          from_tick INTEGER NOT NULL,
+          to_tick INTEGER NOT NULL,
+          clock_scale TEXT NOT NULL,
+          summary_payload TEXT NOT NULL DEFAULT '{}',
+          gm_narrative_note TEXT,
+          confirmed_by TEXT NOT NULL REFERENCES profiles(id),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          creature_id TEXT NOT NULL REFERENCES creatures(id) ON DELETE CASCADE,
+          source_type TEXT NOT NULL CHECK (source_type IN ('item_shared', 'item_lost', 'interaction', 'manual')),
+          source_id TEXT,
+          title TEXT NOT NULL,
+          original_content TEXT NOT NULL,
+          original_image_url TEXT,
+          degraded_summary TEXT,
+          decay_half_life_ticks INTEGER,
+          created_at_tick INTEGER NOT NULL DEFAULT 0,
+          last_refreshed_tick INTEGER NOT NULL DEFAULT 0,
+          manual_fidelity_override INTEGER CHECK (manual_fidelity_override IS NULL OR (manual_fidelity_override >= 0 AND manual_fidelity_override <= 100)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS interactions (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS interaction_participants (
+          id TEXT PRIMARY KEY,
+          interaction_id TEXT NOT NULL REFERENCES interactions(id) ON DELETE CASCADE,
+          creature_id TEXT REFERENCES creatures(id) ON DELETE CASCADE,
+          user_id TEXT REFERENCES profiles(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS interaction_messages (
+          id TEXT PRIMARY KEY,
+          interaction_id TEXT NOT NULL REFERENCES interactions(id) ON DELETE CASCADE,
+          sender_user_id TEXT NOT NULL REFERENCES profiles(id),
+          impersonated_creature_id TEXT REFERENCES creatures(id) ON DELETE SET NULL,
+          message_type TEXT NOT NULL CHECK (message_type IN ('dialogue', 'trade', 'memory_saved', 'system')),
+          content TEXT NOT NULL,
+          trade_payload TEXT,
+          in_game_tick INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS custom_actions (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          creature_id TEXT REFERENCES creatures(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          action_category TEXT NOT NULL CHECK (action_category IN ('combat', 'movement', 'investigation', 'interaction', 'perception', 'general')),
+          prompt_description TEXT NOT NULL DEFAULT '',
+          dice_formula TEXT NOT NULL DEFAULT '1d20',
+          random_table TEXT NOT NULL DEFAULT '[]',
+          created_by TEXT NOT NULL REFERENCES profiles(id),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS roll_requests (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          target_user_id TEXT NOT NULL REFERENCES profiles(id),
+          target_creature_id TEXT REFERENCES creatures(id) ON DELETE SET NULL,
+          action_id TEXT REFERENCES custom_actions(id) ON DELETE SET NULL,
+          action_category TEXT NOT NULL CHECK (action_category IN ('combat', 'movement', 'investigation', 'interaction', 'perception', 'general')),
+          prompt_text TEXT NOT NULL,
+          dice_formula TEXT NOT NULL DEFAULT '1d20',
+          random_table TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'cancelled')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_active_effects_lookup ON active_effects(adventure_id, status, expires_at_tick);
+        CREATE INDEX IF NOT EXISTS idx_session_logs_lookup ON session_logs(adventure_id, channel, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memories_creature ON memories(creature_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_turn_locks_adventure ON turn_locks(adventure_id, status);
+        CREATE INDEX IF NOT EXISTS idx_roll_requests_target ON roll_requests(adventure_id, target_user_id, status);
+      `);
+
+      // Seed Official Weather, Terrain & Buff/Debuff System Presets
+      const insPreset = sqlite.prepare(`
+        INSERT OR IGNORE INTO modifier_presets (
+          id, adventure_id, name, category, description,
+          default_stat_modifiers, default_action_modifiers, is_system_preset
+        ) VALUES (?, NULL, ?, ?, ?, ?, ?, 1)
+      `);
+
+      const systemPresets = [
+        {
+          id: 'mod_frio_intenso',
+          name: 'Frio Intenso (Caminho Gelado)',
+          category: 'weather',
+          description: 'Vento cortante e piso congelado; reduz deslocamento e dificulta precisão.',
+          stats: [{ fieldKey: 'mov', op: 'add', value: -3 }],
+          actions: { movement: -2, investigation: -2, combat: -1 },
+        },
+        {
+          id: 'mod_terreno_ruim',
+          name: 'Terreno Ruim / Lamaçal',
+          category: 'terrain',
+          description: 'Lama funda, escombros ou neve espessa que reduz o deslocamento.',
+          stats: [{ fieldKey: 'mov', op: 'add', value: -3 }],
+          actions: { movement: -2 },
+        },
+        {
+          id: 'mod_neblina_densa',
+          name: 'Neblina Densa',
+          category: 'weather',
+          description: 'Visibilidade reduzida severamente para percepção, busca e ataques distantes.',
+          stats: [],
+          actions: { perception: -3, investigation: -2, combat: -1 },
+        },
+        {
+          id: 'mod_solo_sagrado',
+          name: 'Solo Sagrado / Consagrado',
+          category: 'terrain',
+          description: 'Energia protetora que fortalece aliados em combate e interações solenes.',
+          stats: [],
+          actions: { combat: 1, interaction: 1 },
+        },
+        {
+          id: 'mod_bencao',
+          name: 'Bênção / Moral Elevada',
+          category: 'buff',
+          description: 'Bônus temporário em testes de combate e ações gerais.',
+          stats: [],
+          actions: { combat: 1, general: 1 },
+        },
+        {
+          id: 'mod_exausto',
+          name: 'Exaustão / Fadiga',
+          category: 'debuff',
+          description: 'Cansaço acumulado reduzindo movimento e eficiência geral.',
+          stats: [{ fieldKey: 'mov', op: 'add', value: -2 }],
+          actions: { combat: -2, movement: -2, perception: -1 },
+        },
+      ];
+
+      for (const p of systemPresets) {
+        insPreset.run(
+          p.id,
+          p.name,
+          p.category,
+          p.description,
+          JSON.stringify(p.stats),
+          JSON.stringify(p.actions)
+        );
+      }
+
+      sqlite
+        .prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)')
+        .run(3, '003_etapa2_session_clock_weather_memories_dice');
+    });
+  }
+
   // Idempotent Seed: Official Old Dragon System Preset
   const existingPreset = sqlite
     .prepare('SELECT id FROM rule_templates WHERE id = ?')

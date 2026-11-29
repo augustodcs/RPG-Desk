@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   BookmarkPlus,
   Camera,
+  CheckCircle2,
   CopyPlus,
   Edit3,
   Eye,
@@ -11,13 +12,18 @@ import {
   Flame,
   History,
   Link2,
+  Lock,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Share2,
   Shield,
+  Sliders,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { evaluateFormula } from '@shared/engine/formula.ts';
+import { formatRemainingDuration } from '@shared/engine/memory.ts';
 import type {
   AdventureSheetField,
   AdventureWorkspacePayload,
@@ -27,12 +33,18 @@ import type {
   SheetFieldType,
   SheetFieldValueJson,
 } from '@shared/etapa1-types.ts';
-import type { VisibilityScope } from '@shared/types.ts';
+import type {
+  ActiveEffectRecord,
+  MemoryViewRecord,
+  Stage2SupplementPayload,
+} from '@shared/etapa2-types.ts';
+import type { ActionCategory, VisibilityScope } from '@shared/types.ts';
 import { apiFetch, uploadMediaFile } from '../../lib/api.ts';
 import { LightDismissDialog } from '../LightDismissDialog.tsx';
 
 interface CreatureSheetPanelProps {
   workspace: AdventureWorkspacePayload;
+  stage2?: Stage2SupplementPayload | null;
   creature: CreatureRecord;
   currentUserId: string;
   onRefresh: () => Promise<void>;
@@ -44,6 +56,7 @@ interface CreatureSheetPanelProps {
 
 export function CreatureSheetPanel({
   workspace,
+  stage2,
   creature,
   currentUserId,
   onRefresh,
@@ -58,10 +71,13 @@ export function CreatureSheetPanel({
     creature.ownerUserId === currentUserId ||
     creature.controllerUserId === currentUserId;
 
-  const [subTab, setSubTab] = useState<'sheet' | 'inventory' | 'links'>('sheet');
+  const [subTab, setSubTab] = useState<'sheet' | 'inventory' | 'memories' | 'links'>('sheet');
   const [liveTemplateMode, setLiveTemplateMode] = useState(false);
 
-  // Add Field Modal (Live Template Customization)
+  // GM Dual-Vision Toggle per memory card (stores memory IDs currently previewing player view)
+  const [playerVisionMemIds, setPlayerVisionMemIds] = useState<Record<string, boolean>>({});
+
+  // Add Field Modal
   const [addFieldOpen, setAddFieldOpen] = useState(false);
   const [newFieldSection, setNewFieldSection] = useState('Customizado');
   const [newFieldKey, setNewFieldKey] = useState('');
@@ -81,9 +97,10 @@ export function CreatureSheetPanel({
   const [linkChildId, setLinkChildId] = useState('');
   const [linkType, setLinkType] = useState<'permanent' | 'temporary'>('permanent');
   const [linkMounted, setLinkMounted] = useState(false);
+  const [linkDurMin, setLinkDurMin] = useState('30');
   const [linkNotes, setLinkNotes] = useState('');
 
-  // Edit Creature Settings Modal (GM / Owner)
+  // Edit Creature Settings Modal
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editName, setEditName] = useState(creature.name);
   const [editBio, setEditBio] = useState(creature.biography);
@@ -94,7 +111,38 @@ export function CreatureSheetPanel({
   const [editVisibility, setEditVisibility] = useState<VisibilityScope>(creature.visibilityScope);
   const [editGrants, setEditGrants] = useState<string[]>(creature.grantedUserIds);
 
-  // New list item text keyed by field.id
+  // Individual Creature Effect Customization Modal
+  const [editingEffect, setEditingEffect] = useState<ActiveEffectRecord | null>(null);
+  const [effMovDelta, setEffMovDelta] = useState('0');
+  const [effCombatMod, setEffCombatMod] = useState('0');
+  const [effMovementMod, setEffMovementMod] = useState('0');
+  const [effInvestMod, setEffInvestMod] = useState('0');
+  const [effInteractMod, setEffInteractMod] = useState('0');
+  const [effPercepMod, setEffPercepMod] = useState('0');
+
+  // Add Individual Effect Modal
+  const [newEffOpen, setNewEffOpen] = useState(false);
+  const [newEffName, setNewEffName] = useState('');
+  const [newEffCat, setNewEffCat] = useState<'buff' | 'debuff' | 'condition'>('buff');
+  const [newEffDurMin, setNewEffDurMin] = useState('60');
+  const [newEffCombat, setNewEffCombat] = useState('1');
+
+  // Share Item Without Ownership Modal
+  const [shareItem, setShareItem] = useState<ItemRecord | null>(null);
+  const [shareTargetCids, setShareTargetCids] = useState<string[]>([]);
+  const [shareHalfLifeHours, setShareHalfLifeHours] = useState('72');
+
+  // Manual Memory & Edit Memory Modals (GM)
+  const [newMemOpen, setNewMemOpen] = useState(false);
+  const [memTitle, setMemTitle] = useState('');
+  const [memOriginal, setMemOriginal] = useState('');
+  const [memSummary, setMemSummary] = useState('');
+  const [memHalfLifeH, setMemHalfLifeH] = useState('72');
+
+  const [editMemTarget, setEditMemTarget] = useState<MemoryViewRecord | null>(null);
+  const [editMemSummary, setEditMemSummary] = useState('');
+  const [editMemOverride, setEditMemOverride] = useState('');
+
   const [listDrafts, setListDrafts] = useState<Record<string, string>>({});
 
   const groupedSections = useMemo(() => {
@@ -115,6 +163,24 @@ export function CreatureSheetPanel({
     [workspace.items, creature.id]
   );
 
+  const creatureEffects = useMemo(
+    () =>
+      (stage2?.activeEffects ?? []).filter(
+        (e) => e.targetType === 'creature' && e.targetId === creature.id
+      ),
+    [stage2?.activeEffects, creature.id]
+  );
+
+  const creatureMemories = useMemo(
+    () => (stage2?.memories ?? []).filter((m) => m.creatureId === creature.id),
+    [stage2?.memories, creature.id]
+  );
+
+  const creatureLocks = useMemo(
+    () => (stage2?.turnLocks ?? []).filter((l) => l.creatureId === creature.id),
+    [stage2?.turnLocks, creature.id]
+  );
+
   const childLinks = useMemo(
     () => workspace.links.filter((l) => l.parentCreatureId === creature.id),
     [workspace.links, creature.id]
@@ -124,6 +190,23 @@ export function CreatureSheetPanel({
     () => workspace.links.filter((l) => l.childCreatureId === creature.id),
     [workspace.links, creature.id]
   );
+
+  function computeEffectiveFieldDelta(fieldKey: string): {
+    delta: number;
+    sources: string[];
+  } {
+    let delta = 0;
+    const sources: string[] = [];
+    for (const eff of creatureEffects) {
+      for (const rule of eff.statModifiers) {
+        if (rule.fieldKey.toLowerCase() === fieldKey.toLowerCase() && rule.op === 'add' && rule.value !== 0) {
+          delta += rule.value;
+          sources.push(`${rule.value > 0 ? `+${rule.value}` : rule.value} ${eff.name}`);
+        }
+      }
+    }
+    return { delta, sources };
+  }
 
   async function updateFieldValue(fieldId: string, valueJson: SheetFieldValueJson) {
     await apiFetch(`/api/creatures/${creature.id}/fields/${fieldId}`, {
@@ -239,6 +322,11 @@ export function CreatureSheetPanel({
 
   async function handleCreateLink(e: React.FormEvent) {
     e.preventDefault();
+    const durSec =
+      linkType === 'temporary' && Number(linkDurMin) > 0
+        ? Math.round(Number(linkDurMin) * 60)
+        : null;
+
     await apiFetch(`/api/adventures/${workspace.adventure.id}/links`, {
       method: 'POST',
       json: {
@@ -246,6 +334,7 @@ export function CreatureSheetPanel({
         childCreatureId: linkChildId,
         linkType,
         isMounted: linkMounted,
+        durationSeconds: durSec,
         notes: linkNotes,
       },
     });
@@ -278,6 +367,122 @@ export function CreatureSheetPanel({
     await onRefresh();
   }
 
+  function openEditEffectModal(eff: ActiveEffectRecord) {
+    setEditingEffect(eff);
+    const movRule = eff.statModifiers.find((r) => r.fieldKey.toLowerCase() === 'mov');
+    setEffMovDelta(String(movRule?.value ?? 0));
+    setEffCombatMod(String(eff.actionModifiers.combat ?? 0));
+    setEffMovementMod(String(eff.actionModifiers.movement ?? 0));
+    setEffInvestMod(String(eff.actionModifiers.investigation ?? 0));
+    setEffInteractMod(String(eff.actionModifiers.interaction ?? 0));
+    setEffPercepMod(String(eff.actionModifiers.perception ?? 0));
+  }
+
+  async function handleSaveEditedEffect(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingEffect) return;
+    const movVal = Number(effMovDelta) || 0;
+    const otherStats = editingEffect.statModifiers.filter(
+      (r) => r.fieldKey.toLowerCase() !== 'mov'
+    );
+    const nextStats =
+      movVal !== 0
+        ? [...otherStats, { fieldKey: 'mov', op: 'add' as const, value: movVal }]
+        : otherStats;
+
+    const nextActions: Partial<Record<ActionCategory, number>> = {};
+    if (Number(effCombatMod)) nextActions.combat = Number(effCombatMod);
+    if (Number(effMovementMod)) nextActions.movement = Number(effMovementMod);
+    if (Number(effInvestMod)) nextActions.investigation = Number(effInvestMod);
+    if (Number(effInteractMod)) nextActions.interaction = Number(effInteractMod);
+    if (Number(effPercepMod)) nextActions.perception = Number(effPercepMod);
+
+    await apiFetch(`/api/effects/${editingEffect.id}`, {
+      method: 'PATCH',
+      json: {
+        statModifiers: nextStats,
+        actionModifiers: nextActions,
+      },
+    });
+    setEditingEffect(null);
+    await onRefresh();
+  }
+
+  async function handleCreateIndividualEffect(e: React.FormEvent) {
+    e.preventDefault();
+    const durMin = Number(newEffDurMin);
+    await apiFetch(`/api/adventures/${workspace.adventure.id}/effects`, {
+      method: 'POST',
+      json: {
+        targetCreatureId: creature.id,
+        name: newEffName,
+        category: newEffCat,
+        actionModifiers: Number(newEffCombat) ? { combat: Number(newEffCombat) } : {},
+        durationType: durMin > 0 ? 'finite' : 'unlimited',
+        durationSeconds: durMin > 0 ? Math.round(durMin * 60) : null,
+      },
+    });
+    setNewEffOpen(false);
+    setNewEffName('');
+    await onRefresh();
+  }
+
+  async function handleShareItemMemory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!shareItem || shareTargetCids.length === 0) return;
+    await apiFetch(`/api/items/${shareItem.id}/share-memory`, {
+      method: 'POST',
+      json: {
+        targetCreatureIds: shareTargetCids,
+        decayHalfLifeHours: Number(shareHalfLifeHours) || 72,
+      },
+    });
+    setShareItem(null);
+    await onRefresh();
+  }
+
+  async function handleCreateManualMemory(e: React.FormEvent) {
+    e.preventDefault();
+    await apiFetch(`/api/adventures/${workspace.adventure.id}/memories`, {
+      method: 'POST',
+      json: {
+        creatureId: creature.id,
+        title: memTitle,
+        originalContent: memOriginal,
+        degradedSummary: memSummary || null,
+        decayHalfLifeHours: Number(memHalfLifeH) || null,
+      },
+    });
+    setNewMemOpen(false);
+    setMemTitle('');
+    setMemOriginal('');
+    setMemSummary('');
+    await onRefresh();
+  }
+
+  async function handleRechargeMemory(memId: string) {
+    await apiFetch(`/api/memories/${memId}`, {
+      method: 'PATCH',
+      json: { rechargeNow: true },
+    });
+    await onRefresh();
+  }
+
+  async function handleSaveEditedMemory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editMemTarget) return;
+    await apiFetch(`/api/memories/${editMemTarget.id}`, {
+      method: 'PATCH',
+      json: {
+        degradedSummary: editMemSummary || null,
+        manualFidelityOverride:
+          editMemOverride.trim() === '' ? null : Number(editMemOverride),
+      },
+    });
+    setEditMemTarget(null);
+    await onRefresh();
+  }
+
   const kindLabel: Record<CreatureRecord['kind'], string> = {
     pc: 'PC (Jogador)',
     npc: 'NPC',
@@ -304,13 +509,67 @@ export function CreatureSheetPanel({
     (c) => c.id !== creature.id && c.kind !== 'monster_template'
   );
 
+  const activeLocks = creatureLocks.filter((l) => l.status === 'active' || l.status === 'ready_to_reveal');
+  const revealedLocks = creatureLocks.filter(
+    (l) => l.status === 'completed' && l.outcomeRevealed && l.revealedOutcomeText
+  );
+
   return (
     <div
       className="cq-panel rounded-2xl border p-4 sm:p-6 flex flex-col gap-5"
       style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
     >
-      {/* 4.1 Sheet Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+      {/* Active Turn Lock Banner on Sheet */}
+      {activeLocks.map((lk) => (
+        <div
+          key={lk.id}
+          className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            background: 'var(--accent-amber-soft)',
+            borderColor: 'var(--accent-amber)',
+          }}
+        >
+          <div className="flex items-center gap-2 font-bold">
+            <Lock size={15} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
+            <span>
+              Ocupado ({lk.completedTurns}/{lk.totalTurns} turnos): {lk.playerVisibleStatus}
+            </span>
+          </div>
+          <span style={{ color: 'var(--fg-secondary)' }}>
+            Retorno liberado ao concluir os turnos
+          </span>
+        </div>
+      ))}
+
+      {revealedLocks.slice(0, 1).map((lk) => (
+        <div
+          key={lk.id}
+          className="rounded-xl border p-3.5 flex items-start gap-2.5 text-xs"
+          style={{
+            background: 'var(--bg-elevated)',
+            borderColor: 'var(--status-ok)',
+          }}
+        >
+          <CheckCircle2
+            size={16}
+            className="shrink-0 mt-0.5"
+            style={{ color: 'var(--status-ok)' }}
+            aria-hidden="true"
+          />
+          <div>
+            <strong style={{ color: 'var(--status-ok)' }}>
+              Ação Concluída ({lk.title}):
+            </strong>{' '}
+            <span>{lk.revealedOutcomeText}</span>
+          </div>
+        </div>
+      ))}
+
+      {/* Sheet Header */}
+      <div
+        className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
         <div className="flex items-center gap-3.5 min-w-0">
           <div className="relative shrink-0">
             {creature.avatarUrl ? (
@@ -381,7 +640,10 @@ export function CreatureSheetPanel({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs mt-1" style={{ color: 'var(--fg-muted)' }}>
+            <div
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs mt-1"
+              style={{ color: 'var(--fg-muted)' }}
+            >
               <span>{sizeLabel[creature.sizeCategory]}</span>
               <span>•</span>
               <span>
@@ -398,7 +660,6 @@ export function CreatureSheetPanel({
           </div>
         </div>
 
-        {/* Header Actions */}
         <div className="flex flex-wrap items-center gap-2">
           {isGm && creature.kind === 'monster_template' && (
             <button
@@ -424,7 +685,7 @@ export function CreatureSheetPanel({
               }}
             >
               <Sparkles size={14} aria-hidden="true" />
-              <span>{liveTemplateMode ? 'Sair Edição Template' : 'Editar Template ao Vivo'}</span>
+              <span>{liveTemplateMode ? 'Sair Edição Template' : 'Editar Template'}</span>
             </button>
           )}
 
@@ -446,13 +707,13 @@ export function CreatureSheetPanel({
               style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
             >
               <Edit3 size={14} aria-hidden="true" />
-              <span>Ficha &amp; Sigilo</span>
+              <span>Sigilo &amp; Dados</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Live Template Toolbar (GM Only when toggled) */}
+      {/* Live Template Toolbar */}
       {isGm && liveTemplateMode && (
         <div
           className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
@@ -462,8 +723,8 @@ export function CreatureSheetPanel({
           }}
         >
           <div>
-            <strong>Modo Estrutura da Aventura Ativo:</strong> alterações nos campos refletem
-            imediatamente em todas as fichas desta aventura sem afetar o preset global.
+            <strong>Modo Estrutura da Aventura Ativo:</strong> campos adicionados ou alterados
+            aparecem imediatamente em todas as fichas.
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -488,7 +749,7 @@ export function CreatureSheetPanel({
         </div>
       )}
 
-      {/* Sub-Tabs */}
+      {/* Sub-Tabs (4 Tabs including Stage 2 Memories!) */}
       <div className="rpg-tablist" role="tablist" aria-label="Abas da ficha da criatura">
         <button
           type="button"
@@ -497,7 +758,7 @@ export function CreatureSheetPanel({
           onClick={() => setSubTab('sheet')}
           className="rpg-tab"
         >
-          <span>Atributos &amp; Combate</span>
+          <span>Atributos &amp; Condições</span>
         </button>
         <button
           type="button"
@@ -511,15 +772,26 @@ export function CreatureSheetPanel({
         <button
           type="button"
           role="tab"
+          aria-selected={subTab === 'memories'}
+          onClick={() => setSubTab('memories')}
+          className="rpg-tab"
+        >
+          <span>Lembranças ({creatureMemories.length})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={subTab === 'links'}
           onClick={() => setSubTab('links')}
           className="rpg-tab"
         >
-          <span>Companheiros &amp; Vínculos ({childLinks.length + parentLinks.length})</span>
+          <span>Companheiros ({childLinks.length + parentLinks.length})</span>
         </button>
       </div>
 
-      {/* SUB-TAB 1: DYNAMIC ATTRIBUTES & COMBAT */}
+      {/* ====================================================================
+          SUB-TAB 1: ATTRIBUTES, EFFECTIVE MODIFIERS & INDIVIDUAL EFFECTS
+         ==================================================================== */}
       {subTab === 'sheet' && (
         <div className="flex flex-col gap-5">
           {groupedSections.map(([sectionName, fields]) => {
@@ -560,7 +832,7 @@ export function CreatureSheetPanel({
                               <button
                                 type="button"
                                 onClick={() => void handleToggleFieldVisibility(field)}
-                                title="Alternar visibilidade Público vs Apenas Mestre"
+                                aria-label="Alternar visibilidade do campo"
                                 className="p-1 rounded border cursor-pointer"
                                 style={{
                                   background: 'var(--bg-surface)',
@@ -576,7 +848,7 @@ export function CreatureSheetPanel({
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteField(field.id)}
-                                title="Remover campo da aventura"
+                                aria-label="Remover campo"
                                 className="p-1 rounded border cursor-pointer"
                                 style={{
                                   background: 'var(--bg-surface)',
@@ -600,11 +872,14 @@ export function CreatureSheetPanel({
                           ) : null}
                         </div>
 
-                        {/* Field Type Renderers */}
                         {field.fieldType === 'number' && (() => {
                           const num = 'value' in rawVal ? Number(rawVal.value) : 0;
+                          const { delta, sources } = computeEffectiveFieldDelta(field.fieldKey);
+                          const effectiveNum = num + delta;
                           const showOdMod = isAttributesGrid;
-                          const odMod = showOdMod ? evaluateFormula('mod(x)', { x: num }) : 0;
+                          const odMod = showOdMod
+                            ? evaluateFormula('mod(x)', { x: effectiveNum })
+                            : 0;
 
                           return (
                             <div className="flex flex-col gap-1.5">
@@ -660,6 +935,19 @@ export function CreatureSheetPanel({
                                   </button>
                                 )}
                               </div>
+
+                              {delta !== 0 && (
+                                <div
+                                  className="text-[11px] font-mono-tabular font-bold px-2 py-1 rounded"
+                                  style={{
+                                    background: 'var(--bg-surface)',
+                                    color: delta < 0 ? 'var(--status-warn)' : 'var(--status-ok)',
+                                  }}
+                                >
+                                  Efetivo: {Math.max(0, effectiveNum)}
+                                  {field.config.unit ?? ''} ({sources.join(', ')})
+                                </div>
+                              )}
 
                               <div className="flex items-center justify-between text-[11px] font-mono-tabular">
                                 <span style={{ color: 'var(--fg-muted)' }}>@{field.fieldKey}</span>
@@ -910,21 +1198,89 @@ export function CreatureSheetPanel({
             );
           })}
 
-          {creature.biography && (
-            <div
-              className="rounded-xl border p-4 text-xs"
-              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-            >
-              <strong className="block mb-1">Biografia &amp; Notas</strong>
-              <p className="m-0 whitespace-pre-line" style={{ color: 'var(--fg-secondary)' }}>
-                {creature.biography}
-              </p>
+          {/* Stage 2 Subsection: Buffs, Debuffs & Weather Effects on this Creature */}
+          <div
+            className="pt-4 border-t flex flex-col gap-3 text-xs"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="font-display text-xs sm:text-sm uppercase tracking-wider" style={{ color: 'var(--fg-secondary)' }}>
+                Buffs, Debuffs &amp; Clima nesta Criatura ({creatureEffects.length})
+              </strong>
+              {isGm && (
+                <button
+                  type="button"
+                  onClick={() => setNewEffOpen(true)}
+                  className="px-3 py-1 rounded-lg border font-semibold cursor-pointer"
+                  style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  + Adicionar Condição Individual
+                </button>
+              )}
             </div>
-          )}
+
+            {creatureEffects.length === 0 ? (
+              <div style={{ color: 'var(--fg-muted)' }}>
+                Nenhuma condição ou penalidade climática ativa em {creature.name}.
+              </div>
+            ) : (
+              <div className="cq-cards-grid">
+                {creatureEffects.map((eff) => (
+                  <div
+                    key={eff.id}
+                    className="rounded-xl border p-3.5 flex flex-col gap-2"
+                    style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <strong>{eff.name}</strong>
+                      <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+                        {formatRemainingDuration(eff.remainingSeconds)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 font-mono-tabular text-[11px]" style={{ color: 'var(--accent-amber)' }}>
+                      {eff.statModifiers.map((sm, idx) => (
+                        <span key={idx} className="px-2 py-0.5 rounded" style={{ background: 'var(--bg-inset)' }}>
+                          @{sm.fieldKey}: {sm.value >= 0 ? `+${sm.value}` : sm.value}
+                        </span>
+                      ))}
+                      {Object.entries(eff.actionModifiers).map(([cat, val]) =>
+                        val ? (
+                          <span key={cat} className="px-2 py-0.5 rounded" style={{ background: 'var(--bg-inset)' }}>
+                            {cat}: {val >= 0 ? `+${val}` : val}
+                          </span>
+                        ) : null
+                      )}
+                      {eff.statModifiers.length === 0 &&
+                        Object.values(eff.actionModifiers).every((v) => !v) && (
+                          <span style={{ color: 'var(--fg-muted)' }}>
+                            Sem penalidade (resistente/adaptado)
+                          </span>
+                        )}
+                    </div>
+
+                    {isGm && (
+                      <button
+                        type="button"
+                        onClick={() => openEditEffectModal(eff)}
+                        className="mt-auto py-1.5 px-2.5 rounded-lg border font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                      >
+                        <Sliders size={12} aria-hidden="true" />
+                        <span>Editar Impacto p/ {creature.name}</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* SUB-TAB 2: CREATURE / SADDLEBAG INVENTORY */}
+      {/* ====================================================================
+          SUB-TAB 2: INVENTORY + SHARE WITHOUT OWNERSHIP
+         ==================================================================== */}
       {subTab === 'inventory' && (
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -949,7 +1305,11 @@ export function CreatureSheetPanel({
           {creatureItems.length === 0 ? (
             <div
               className="rounded-xl border p-8 text-center text-xs"
-              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--fg-muted)',
+              }}
             >
               Nenhum item neste contêiner no momento.
             </div>
@@ -987,28 +1347,17 @@ export function CreatureSheetPanel({
                     </div>
                   </div>
 
-                  {/* Item Mechanical Tags */}
-                  <div className="flex flex-wrap gap-1.5 text-[11px] font-mono-tabular" style={{ color: 'var(--fg-muted)' }}>
-                    {item.properties.weightKg !== undefined && (
-                      <span>{item.properties.weightKg}kg</span>
-                    )}
-                    {item.properties.damageFormula && (
-                      <span>Dano: {item.properties.damageFormula}</span>
-                    )}
-                    {item.properties.armorBonus !== undefined && (
-                      <span>CA: +{item.properties.armorBonus}</span>
-                    )}
-                  </div>
-
-                  {/* Item Actions */}
-                  <div className="mt-auto pt-2 border-t flex flex-wrap items-center gap-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div
+                    className="mt-auto pt-2 border-t flex flex-wrap items-center gap-1.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
                     {canEditCreature && (
                       <button
                         type="button"
                         onClick={() =>
                           void handleToggleItemFlag(item, { isEquipped: !item.isEquipped })
                         }
-                        className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                        className="px-2 py-1 rounded-lg border font-semibold cursor-pointer"
                         style={{
                           background: item.isEquipped
                             ? 'var(--accent-amber-soft)'
@@ -1031,7 +1380,7 @@ export function CreatureSheetPanel({
                             lightLit: !item.lightConfig?.isLit,
                           })
                         }
-                        className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
                         style={{
                           background: item.lightConfig?.isLit
                             ? 'var(--accent-amber)'
@@ -1052,8 +1401,30 @@ export function CreatureSheetPanel({
                     {canEditCreature && (
                       <button
                         type="button"
+                        title="Mostrar item sem transferir posse (gera ou recarrega Lembrança)"
+                        onClick={() => {
+                          const others = workspace.creatures
+                            .filter((c) => c.id !== creature.id && c.kind === 'pc')
+                            .map((c) => c.id);
+                          setShareTargetCids(others);
+                          setShareItem(item);
+                        }}
+                        className="px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        <Share2 size={12} aria-hidden="true" />
+                        <span>Mostrar</span>
+                      </button>
+                    )}
+
+                    {canEditCreature && (
+                      <button
+                        type="button"
                         onClick={() => onOpenTransferModal(item)}
-                        className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ml-auto"
+                        className="px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ml-auto"
                         style={{
                           background: 'var(--bg-surface)',
                           borderColor: 'var(--border-subtle)',
@@ -1068,7 +1439,6 @@ export function CreatureSheetPanel({
                       type="button"
                       onClick={() => onOpenHistoryModal(item)}
                       aria-label="Ver histórico do item"
-                      title="Histórico de posse"
                       className="p-1.5 rounded-lg border cursor-pointer"
                       style={{
                         background: 'var(--bg-surface)',
@@ -1085,7 +1455,180 @@ export function CreatureSheetPanel({
         </div>
       )}
 
-      {/* SUB-TAB 3: COMPANIONS, MOUNTS & TEMPORARY CONTROL LINKS */}
+      {/* ====================================================================
+          SUB-TAB 3: MEMORIES WITH DECAY & GM DUAL-VISION EYE TOGGLE
+         ==================================================================== */}
+      {subTab === 'memories' && (
+        <div className="flex flex-col gap-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span style={{ color: 'var(--fg-secondary)' }}>
+              Itens mostrados sem posse, itens perdidos e pistas de diálogos com decaimento temporal.
+            </span>
+
+            {isGm && (
+              <button
+                type="button"
+                onClick={() => setNewMemOpen(true)}
+                className="px-3.5 py-2 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>Nova Lembrança</span>
+              </button>
+            )}
+          </div>
+
+          {creatureMemories.length === 0 ? (
+            <div
+              className="rounded-xl border p-8 text-center"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--fg-muted)',
+              }}
+            >
+              Nenhuma lembrança registrada ainda para {creature.name}.
+            </div>
+          ) : (
+            <div className="cq-cards-grid">
+              {creatureMemories.map((mem) => {
+                const gmPreviewingPlayer = Boolean(playerVisionMemIds[mem.id]);
+                const showingPlayerView = !isGm || gmPreviewingPlayer;
+                const displayText = showingPlayerView
+                  ? mem.playerRenderedContent
+                  : (mem.originalContent ?? mem.playerRenderedContent);
+                const displayImg = showingPlayerView
+                  ? mem.playerImageUrl
+                  : (mem.originalImageUrl ?? mem.playerImageUrl);
+
+                return (
+                  <div
+                    key={mem.id}
+                    className="rounded-xl border p-4 flex flex-col gap-3"
+                    style={{
+                      background: 'var(--bg-elevated)',
+                      borderColor: gmPreviewingPlayer
+                        ? 'var(--accent-amber)'
+                        : 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <strong className="font-display text-sm">{mem.title}</strong>
+                        <div className="font-mono-tabular text-[11px]" style={{
+                          color:
+                            mem.fidelityPct >= 80
+                              ? 'var(--status-ok)'
+                              : mem.fidelityPct >= 40
+                                ? 'var(--status-warn)'
+                                : 'var(--status-err)',
+                        }}>
+                          Nitidez da memória: {mem.fidelityPct}%
+                        </div>
+                      </div>
+
+                      {isGm && (
+                        <button
+                          type="button"
+                          title="Alternar entre o texto original íntegro (Mestre) e a visão degradada atual do Jogador"
+                          onClick={() =>
+                            setPlayerVisionMemIds((p) => ({
+                              ...p,
+                              [mem.id]: !p[mem.id],
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                          style={{
+                            background: gmPreviewingPlayer
+                              ? 'var(--accent-amber)'
+                              : 'var(--bg-surface)',
+                            borderColor: gmPreviewingPlayer
+                              ? 'var(--accent-amber)'
+                              : 'var(--border-strong)',
+                            color: gmPreviewingPlayer
+                              ? 'var(--accent-amber-fg)'
+                              : 'var(--fg-primary)',
+                          }}
+                        >
+                          {gmPreviewingPlayer ? (
+                            <EyeOff size={13} aria-hidden="true" />
+                          ) : (
+                            <Eye size={13} aria-hidden="true" />
+                          )}
+                          <span>
+                            {gmPreviewingPlayer ? 'Visão Jogador' : 'Ver c/ Jogador'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {displayImg && (
+                      <div className="rounded-lg overflow-hidden border" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <img
+                          src={displayImg}
+                          alt={mem.title}
+                          className="w-full h-32 object-cover"
+                          style={{
+                            filter:
+                              showingPlayerView && mem.imageBlurLevel === 'heavy'
+                                ? 'blur(12px) grayscale(0.6)'
+                                : showingPlayerView && mem.imageBlurLevel === 'medium'
+                                  ? 'blur(4px)'
+                                  : 'none',
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    <blockquote
+                      className="m-0 p-3 rounded-lg border leading-relaxed whitespace-pre-line"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      {displayText}
+                    </blockquote>
+
+                    {isGm && (
+                      <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleRechargeMemory(mem.id)}
+                          className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          <RefreshCw size={12} aria-hidden="true" />
+                          <span>Recarregar 100%</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditMemTarget(mem);
+                            setEditMemSummary(mem.degradedSummary ?? '');
+                            setEditMemOverride(
+                              mem.manualFidelityOverride !== null &&
+                                mem.manualFidelityOverride !== undefined
+                                ? String(mem.manualFidelityOverride)
+                                : ''
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ml-auto"
+                          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          Ajustar Nitidez / Resumo
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ====================================================================
+          SUB-TAB 4: COMPANIONS, MOUNTS & TEMPORARY LINKS
+         ==================================================================== */}
       {subTab === 'links' && (
         <div className="flex flex-col gap-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1133,7 +1676,11 @@ export function CreatureSheetPanel({
           {childLinks.length === 0 ? (
             <div
               className="rounded-xl border p-8 text-center"
-              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--fg-muted)',
+              }}
             >
               Nenhum companheiro ou montaria vinculado a {creature.name}.
             </div>
@@ -1220,13 +1767,313 @@ export function CreatureSheetPanel({
         </div>
       )}
 
+      {/* Dialog: Edit Individual Creature Effect Modifiers */}
+      <LightDismissDialog
+        open={Boolean(editingEffect)}
+        onClose={() => setEditingEffect(null)}
+        title={`Personalizar Efeito em ${creature.name}`}
+        subtitle={`Ajuste ou zere penalidades de "${editingEffect?.name ?? ''}" especificamente para este personagem.`}
+      >
+        <form onSubmit={(e) => void handleSaveEditedEffect(e)} className="flex flex-col gap-3 text-xs">
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Modificador de Movimento (@mov em metros)</span>
+            <input
+              type="number"
+              value={effMovDelta}
+              onChange={(e) => setEffMovDelta(e.target.value)}
+              className="px-3 py-2 rounded-xl border font-mono-tabular"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span>Combate</span>
+              <input
+                type="number"
+                value={effCombatMod}
+                onChange={(e) => setEffCombatMod(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>Movimento (teste)</span>
+              <input
+                type="number"
+                value={effMovementMod}
+                onChange={(e) => setEffMovementMod(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>Investigação</span>
+              <input
+                type="number"
+                value={effInvestMod}
+                onChange={(e) => setEffInvestMod(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>Interação</span>
+              <input
+                type="number"
+                value={effInteractMod}
+                onChange={(e) => setEffInteractMod(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>Percepção</span>
+              <input
+                type="number"
+                value={effPercepMod}
+                onChange={(e) => setEffPercepMod(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+          </div>
+
+          <button
+            type="submit"
+            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+          >
+            Salvar Modificadores Individuais
+          </button>
+        </form>
+      </LightDismissDialog>
+
+      {/* Dialog: Create Individual Condition */}
+      <LightDismissDialog
+        open={newEffOpen}
+        onClose={() => setNewEffOpen(false)}
+        title={`Nova Condição em ${creature.name}`}
+      >
+        <form onSubmit={(e) => void handleCreateIndividualEffect(e)} className="flex flex-col gap-3 text-xs">
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Nome</span>
+            <input
+              required
+              placeholder="Ex: Bênção Élfica ou Envenenado"
+              value={newEffName}
+              onChange={(e) => setNewEffName(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <div className="grid grid-cols-3 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span>Tipo</span>
+              <select
+                value={newEffCat}
+                onChange={(e) => setNewEffCat(e.target.value as typeof newEffCat)}
+                className="px-2.5 py-2 rounded-xl border"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              >
+                <option value="buff">Buff</option>
+                <option value="debuff">Debuff</option>
+                <option value="condition">Condição</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>Mod. Combate</span>
+              <input
+                type="number"
+                value={newEffCombat}
+                onChange={(e) => setNewEffCombat(e.target.value)}
+                className="px-2.5 py-2 rounded-xl border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>Duração (min, 0=ilim.)</span>
+              <input
+                type="number"
+                min={0}
+                value={newEffDurMin}
+                onChange={(e) => setNewEffDurMin(e.target.value)}
+                className="px-2.5 py-2 rounded-xl border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+          </div>
+          <button
+            type="submit"
+            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+          >
+            Aplicar Condição
+          </button>
+        </form>
+      </LightDismissDialog>
+
+      {/* Dialog: Share Item Without Ownership */}
+      <LightDismissDialog
+        open={Boolean(shareItem)}
+        onClose={() => setShareItem(null)}
+        title={`Mostrar Item: ${shareItem?.name ?? ''}`}
+        subtitle="O item permanece no inventário atual; quem visualizar recebe (ou recarrega a 100%) uma Lembrança."
+      >
+        <form onSubmit={(e) => void handleShareItemMemory(e)} className="flex flex-col gap-3 text-xs">
+          <div className="flex flex-wrap gap-2">
+            {workspace.creatures
+              .filter((c) => c.id !== creature.id)
+              .map((c) => {
+                const checked = shareTargetCids.includes(c.id);
+                return (
+                  <label key={c.id} className="px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setShareTargetCids((prev) =>
+                          e.target.checked
+                            ? [...prev, c.id]
+                            : prev.filter((id) => id !== c.id)
+                        )
+                      }
+                    />
+                    <span>{c.name}</span>
+                  </label>
+                );
+              })}
+          </div>
+
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Meia-vida do Esquecimento (em horas de jogo, 0 = nunca esquece)</span>
+            <input
+              type="number"
+              min={0}
+              value={shareHalfLifeHours}
+              onChange={(e) => setShareHalfLifeHours(e.target.value)}
+              className="px-3 py-2 rounded-xl border font-mono-tabular"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+
+          <button
+            type="submit"
+            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+          >
+            Compartilhar Visualização
+          </button>
+        </form>
+      </LightDismissDialog>
+
+      {/* Dialog: Create Manual Memory (GM) */}
+      <LightDismissDialog
+        open={newMemOpen}
+        onClose={() => setNewMemOpen(false)}
+        size="md"
+        title={`Registrar Lembrança em ${creature.name}`}
+      >
+        <form onSubmit={(e) => void handleCreateManualMemory(e)} className="flex flex-col gap-3 text-xs">
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Título</span>
+            <input
+              required
+              placeholder="Ex: Carta do Conde ou Inscrição Rúnica"
+              value={memTitle}
+              onChange={(e) => setMemTitle(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Conteúdo Original Completo (100% nítido)</span>
+            <textarea
+              required
+              rows={3}
+              value={memOriginal}
+              onChange={(e) => setMemOriginal(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Resumo Vago (&lt; 40% de nitidez)</span>
+            <input
+              placeholder="Ex: Você lembra que a carta falava de um encontro à meia-noite..."
+              value={memSummary}
+              onChange={(e) => setMemSummary(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Meia-vida (horas de jogo; 0 = nunca esquece)</span>
+            <input
+              type="number"
+              min={0}
+              value={memHalfLifeH}
+              onChange={(e) => setMemHalfLifeH(e.target.value)}
+              className="px-3 py-2 rounded-xl border font-mono-tabular"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <button
+            type="submit"
+            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+          >
+            Salvar Lembrança
+          </button>
+        </form>
+      </LightDismissDialog>
+
+      {/* Dialog: Edit Memory Override / Vague Summary (GM) */}
+      <LightDismissDialog
+        open={Boolean(editMemTarget)}
+        onClose={() => setEditMemTarget(null)}
+        title={`Ajustar Lembrança: ${editMemTarget?.title ?? ''}`}
+      >
+        <form onSubmit={(e) => void handleSaveEditedMemory(e)} className="flex flex-col gap-3 text-xs">
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Forçar Nitidez Manual (0..100, ou vazio p/ automático no relógio)</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              placeholder="Automático pelo relógio"
+              value={editMemOverride}
+              onChange={(e) => setEditMemOverride(e.target.value)}
+              className="px-3 py-2 rounded-xl border font-mono-tabular"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Resumo Vago (&lt; 40%)</span>
+            <textarea
+              rows={2}
+              value={editMemSummary}
+              onChange={(e) => setEditMemSummary(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+          <button
+            type="submit"
+            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+          >
+            Salvar Ajustes
+          </button>
+        </form>
+      </LightDismissDialog>
+
       {/* Dialog: Add Live Template Field */}
       <LightDismissDialog
         open={addFieldOpen}
         onClose={() => setAddFieldOpen(false)}
         size="md"
         title="Adicionar Campo ao Molde da Aventura"
-        subtitle="O novo campo aparece imediatamente em todas as fichas desta aventura."
       >
         <form onSubmit={(e) => void handleCreateField(e)} className="flex flex-col gap-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1241,9 +2088,8 @@ export function CreatureSheetPanel({
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               />
             </label>
-
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Chave (@variável para fórmulas)</span>
+              <span className="font-semibold">Chave (@variável)</span>
               <input
                 required
                 placeholder="ex: sanidade"
@@ -1266,23 +2112,21 @@ export function CreatureSheetPanel({
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               />
             </label>
-
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Tipo de Campo</span>
+              <span className="font-semibold">Tipo</span>
               <select
                 value={newFieldType}
                 onChange={(e) => setNewFieldType(e.target.value as SheetFieldType)}
                 className="px-3 py-2 rounded-xl border"
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               >
-                <option value="number">Número / Atributo</option>
-                <option value="resource_bar">Barra (Atual / Máximo)</option>
-                <option value="formula">Fórmula Automática</option>
-                <option value="text">Texto Curto</option>
-                <option value="list">Lista de Itens/Talentos</option>
+                <option value="number">Número</option>
+                <option value="resource_bar">Barra (Atual/Máx)</option>
+                <option value="formula">Fórmula</option>
+                <option value="text">Texto</option>
+                <option value="list">Lista</option>
               </select>
             </label>
-
             <label className="flex flex-col gap-1">
               <span className="font-semibold">Visibilidade</span>
               <select
@@ -1291,20 +2135,19 @@ export function CreatureSheetPanel({
                 className="px-3 py-2 rounded-xl border"
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               >
-                <option value="public">Público na Ficha</option>
-                <option value="gm_only">Secreto do Mestre (gm_only)</option>
+                <option value="public">Público</option>
+                <option value="gm_only">GM (Secreto)</option>
               </select>
             </label>
           </div>
 
           {newFieldType === 'formula' && (
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Expressão da Fórmula (sem eval)</span>
+              <span className="font-semibold">Expressão da Fórmula</span>
               <input
                 required
                 value={newFieldFormula}
                 onChange={(e) => setNewFieldFormula(e.target.value)}
-                placeholder="Ex: 10 + mod(sab) + nivel"
                 className="px-3 py-2 rounded-xl border font-mono-tabular"
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               />
@@ -1312,7 +2155,6 @@ export function CreatureSheetPanel({
           )}
 
           {fieldError && <div style={{ color: 'var(--status-err)' }}>{fieldError}</div>}
-
           <button
             type="submit"
             className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
@@ -1328,14 +2170,12 @@ export function CreatureSheetPanel({
         open={saveTplOpen}
         onClose={() => setSaveTplOpen(false)}
         title="Salvar Molde na Biblioteca"
-        subtitle="Salve a configuração atual de campos para reutilizar em futuras aventuras."
       >
         <form onSubmit={(e) => void handleSaveTemplate(e)} className="flex flex-col gap-3 text-xs">
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Nome do Molde</span>
             <input
               required
-              placeholder="Ex: Old Dragon — Regras da Casa"
               value={tplName}
               onChange={(e) => setTplName(e.target.value)}
               className="px-3 py-2 rounded-xl border"
@@ -1362,12 +2202,11 @@ export function CreatureSheetPanel({
         </form>
       </LightDismissDialog>
 
-      {/* Dialog: Link Companion / Dominated Creature */}
+      {/* Dialog: Link Companion */}
       <LightDismissDialog
         open={linkModalOpen}
         onClose={() => setLinkModalOpen(false)}
         title={`Vincular Criatura a ${creature.name}`}
-        subtitle="Vínculos temporários permitem ao Mestre retomar o controle com 1 clique."
       >
         <form onSubmit={(e) => void handleCreateLink(e)} className="flex flex-col gap-3 text-xs">
           <label className="flex flex-col gap-1">
@@ -1394,10 +2233,24 @@ export function CreatureSheetPanel({
               className="px-3 py-2 rounded-xl border"
               style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
             >
-              <option value="permanent">Permanente / Leal (ex: Cavalo, Lobo Companheiro)</option>
-              <option value="temporary">Temporário / Condicional (ex: Zumbi Dominado)</option>
+              <option value="permanent">Permanente / Leal</option>
+              <option value="temporary">Temporário / Condicional (conectado ao relógio)</option>
             </select>
           </label>
+
+          {linkType === 'temporary' && (
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold">Duração no Relógio (em minutos, 0 = manual)</span>
+              <input
+                type="number"
+                min={0}
+                value={linkDurMin}
+                onChange={(e) => setLinkDurMin(e.target.value)}
+                className="px-3 py-2 rounded-xl border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+          )}
 
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -1405,19 +2258,16 @@ export function CreatureSheetPanel({
               checked={linkMounted}
               onChange={(e) => setLinkMounted(e.target.checked)}
             />
-            <span>Iniciar já montado / acoplado</span>
+            <span>Iniciar montado</span>
           </label>
 
-          <label className="flex flex-col gap-1">
-            <span className="font-semibold">Observação / Condição</span>
-            <input
-              placeholder="Ex: Cavalo de alforje ou Controle mental por magia"
-              value={linkNotes}
-              onChange={(e) => setLinkNotes(e.target.value)}
-              className="px-3 py-2 rounded-xl border"
-              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
-            />
-          </label>
+          <input
+            placeholder="Nota / Condição..."
+            value={linkNotes}
+            onChange={(e) => setLinkNotes(e.target.value)}
+            className="px-3 py-2 rounded-xl border"
+            style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+          />
 
           <button
             type="submit"
@@ -1429,13 +2279,12 @@ export function CreatureSheetPanel({
         </form>
       </LightDismissDialog>
 
-      {/* Dialog: Edit Creature Metadata & Visibility */}
+      {/* Dialog: Edit Creature Settings */}
       <LightDismissDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         size="md"
         title={`Configurar Ficha: ${creature.name}`}
-        subtitle="Ajuste sentidos, tamanho, controlador e sigilo da criatura."
       >
         <form onSubmit={(e) => void handleSaveCreatureSettings(e)} className="flex flex-col gap-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1449,17 +2298,16 @@ export function CreatureSheetPanel({
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               />
             </label>
-
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Tamanho Tático</span>
+              <span className="font-semibold">Tamanho</span>
               <select
                 value={editSize}
                 onChange={(e) => setEditSize(e.target.value as CreatureRecord['sizeCategory'])}
                 className="px-3 py-2 rounded-xl border"
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               >
-                <option value="tiny">Minúsculo (0.5 sub-quadrante)</option>
-                <option value="small">Pequeno (0.5 sub-quadrante)</option>
+                <option value="tiny">Minúsculo (0.5)</option>
+                <option value="small">Pequeno (0.5)</option>
                 <option value="medium">Médio (1×1)</option>
                 <option value="large">Grande (2×2)</option>
                 <option value="huge">Enorme (3×3)</option>
@@ -1512,57 +2360,43 @@ export function CreatureSheetPanel({
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="font-semibold">Visibilidade na Aventura</span>
+                  <span className="font-semibold">Visibilidade</span>
                   <select
                     value={editVisibility}
                     onChange={(e) => setEditVisibility(e.target.value as VisibilityScope)}
                     className="px-3 py-2 rounded-xl border"
                     style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
                   >
-                    <option value="public">Público para a Mesa</option>
-                    <option value="gm_only">Privado do Mestre (gm_only)</option>
-                    <option value="restricted">Restrito a Jogadores Específicos</option>
+                    <option value="public">Público</option>
+                    <option value="gm_only">Privado do Mestre</option>
+                    <option value="restricted">Restrito</option>
                   </select>
                 </label>
               </div>
 
               {editVisibility === 'restricted' && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="font-semibold">Jogadores com Permissão de Visualização</span>
-                  <div className="flex flex-wrap gap-2">
-                    {workspace.campaign.members
-                      .filter((m) => m.role === 'player')
-                      .map((m) => {
-                        const checked = editGrants.includes(m.userId);
-                        return (
-                          <label
-                            key={m.userId}
-                            className="px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 cursor-pointer"
-                            style={{
-                              background: checked
-                                ? 'var(--accent-amber-soft)'
-                                : 'var(--bg-elevated)',
-                              borderColor: checked
-                                ? 'var(--accent-amber)'
-                                : 'var(--border-subtle)',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) =>
-                                setEditGrants((prev) =>
-                                  e.target.checked
-                                    ? [...prev, m.userId]
-                                    : prev.filter((id) => id !== m.userId)
-                                )
-                              }
-                            />
-                            <span>{m.displayName}</span>
-                          </label>
-                        );
-                      })}
-                  </div>
+                <div className="flex flex-wrap gap-2">
+                  {workspace.campaign.members
+                    .filter((m) => m.role === 'player')
+                    .map((m) => {
+                      const checked = editGrants.includes(m.userId);
+                      return (
+                        <label key={m.userId} className="px-2.5 py-1 rounded-lg border flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setEditGrants((prev) =>
+                                e.target.checked
+                                  ? [...prev, m.userId]
+                                  : prev.filter((id) => id !== m.userId)
+                              )
+                            }
+                          />
+                          <span>{m.displayName}</span>
+                        </label>
+                      );
+                    })}
                 </div>
               )}
             </>
@@ -1571,7 +2405,7 @@ export function CreatureSheetPanel({
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Biografia / Anotações</span>
             <textarea
-              rows={3}
+              rows={2}
               value={editBio}
               onChange={(e) => setEditBio(e.target.value)}
               className="px-3 py-2 rounded-xl border"
@@ -1595,7 +2429,6 @@ export function CreatureSheetPanel({
                 <span>Arquivar</span>
               </button>
             )}
-
             <button
               type="submit"
               className="py-2.5 px-5 rounded-xl font-bold cursor-pointer ml-auto"

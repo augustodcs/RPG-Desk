@@ -1221,6 +1221,7 @@ export function registerAdventureAndCreatureRoutes(
       childCreatureId: z.string().uuid(),
       linkType: z.enum(['permanent', 'temporary']).default('permanent'),
       isMounted: z.boolean().default(false),
+      durationSeconds: z.number().int().min(1).nullable().optional(),
       notes: z.string().trim().max(300).optional(),
     });
     const parsed = schema.safeParse(req.body);
@@ -1277,6 +1278,31 @@ export function registerAdventureAndCreatureRoutes(
            WHERE id = ?`
         )
         .run(delegatedController, child.id);
+
+      if (parsed.data.linkType === 'temporary' && parsed.data.durationSeconds) {
+        const curTick = Number(adv.current_tick ?? 0);
+        const effId = crypto.randomUUID();
+        db.sqlite
+          .prepare(
+            `INSERT INTO active_effects (
+              id, adventure_id, name, description, category, target_type, target_id,
+              duration_type, duration_ticks, started_at_tick, expires_at_tick, status, visibility_scope
+            ) VALUES (?, ?, ?, ?, 'control', 'creature_link', ?, 'finite', ?, ?, ?, 'active', 'public')`
+          )
+          .run(
+            effId,
+            adventureId,
+            `Vínculo Temporário (#${linkId.slice(0, 4)})`,
+            parsed.data.notes ?? 'Controle condicional ativo',
+            linkId,
+            parsed.data.durationSeconds,
+            curTick,
+            curTick + parsed.data.durationSeconds
+          );
+        db.sqlite
+          .prepare('UPDATE creature_links SET effect_id = ? WHERE id = ?')
+          .run(effId, linkId);
+      }
     });
 
     emitAdventureSync(adventureId);
