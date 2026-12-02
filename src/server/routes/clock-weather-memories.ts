@@ -10,8 +10,10 @@ import {
 import type {
   ActionModifiersMap,
   ActiveEffectRecord,
+  BundledEffectRule,
   ClockAdvancePreviewPayload,
   CustomActionRecord,
+  CustomCategoryRecord,
   EnvironmentStateRecord,
   InteractionMessageRecord,
   InteractionRecord,
@@ -65,6 +67,106 @@ export function registerClockWeatherMemoriesRoutes(
       .prepare("SELECT id FROM sessions WHERE adventure_id = ? AND status = 'live' ORDER BY session_number DESC LIMIT 1")
       .get(adventureId) as { id: string } | undefined;
     return row?.id ?? null;
+  }
+
+  function formatExposureDurationLabel(seconds: number): string {
+    if (seconds >= 86400 && seconds % 86400 === 0) {
+      return `${seconds / 86400}d`;
+    }
+    if (seconds >= 3600) {
+      const hrs = +(seconds / 3600).toFixed(1);
+      return `${hrs}h`;
+    }
+    if (seconds >= 60) {
+      return `${Math.round(seconds / 60)} min`;
+    }
+    return `${seconds}s`;
+  }
+
+  function resolveExposedCreaturesForEnvironment(
+    adventureId: string,
+    envRow: Record<string, unknown>
+  ): Array<{ id: string; name: string }> {
+    const envId = String(envRow.id);
+    const mapId = envRow.map_id ? String(envRow.map_id) : null;
+    if (mapId) {
+      const tokenCreatures = db.sqlite
+        .prepare(
+          `SELECT DISTINCT c.id, c.name
+           FROM map_tokens mt
+           JOIN creatures c ON c.id = mt.creature_id
+           WHERE mt.map_id = ? AND c.adventure_id = ? AND c.is_archived = 0 AND c.kind != 'monster_template'`
+        )
+        .all(mapId, adventureId) as Array<{ id: string; name: string }>;
+      if (tokenCreatures.length > 0) return tokenCreatures;
+    }
+
+    if (Boolean(envRow.is_mandatory)) {
+      return db.sqlite
+        .prepare(
+          "SELECT id, name FROM creatures WHERE adventure_id = ? AND is_archived = 0 AND kind != 'monster_template'"
+        )
+        .all(adventureId) as Array<{ id: string; name: string }>;
+    }
+
+    return db.sqlite
+      .prepare(
+        `SELECT DISTINCT c.id, c.name
+         FROM active_effects ae
+         JOIN creatures c ON c.id = ae.target_id
+         WHERE ae.adventure_id = ? AND ae.source_environment_id = ?
+           AND ae.target_type = 'creature' AND ae.status = 'active'
+           AND c.is_archived = 0`
+      )
+      .all(adventureId, envId) as Array<{ id: string; name: string }>;
+  }
+
+  function computePendingExposureTriggers(adventureId: string, toTick: number) {
+    const activeEnvs = db.sqlite
+      .prepare('SELECT * FROM environment_states WHERE adventure_id = ? AND is_active = 1')
+      .all(adventureId) as Array<Record<string, unknown>>;
+
+    const checkExistingStmt = db.sqlite.prepare(
+      `SELECT id FROM active_effects
+       WHERE adventure_id = ? AND target_type = 'creature' AND target_id = ?
+         AND source_environment_id = ? AND source_rule_id = ?
+         AND status IN ('active', 'removed_manually')
+       LIMIT 1`
+    );
+
+    const pending: Array<{
+      envRow: Record<string, unknown>;
+      rule: BundledEffectRule;
+      targets: Array<{ id: string; name: string }>;
+    }> = [];
+
+    for (const env of activeEnvs) {
+      const bundled = JSON.parse(
+        String(env.bundled_effects_json ?? '[]')
+      ) as BundledEffectRule[];
+      if (!Array.isArray(bundled) || bundled.length === 0) continue;
+
+      const activatedAt = Number(env.activated_at_tick ?? 0);
+      const elapsedSeconds = toTick - activatedAt;
+      if (elapsedSeconds <= 0) continue;
+
+      const exposed = resolveExposedCreaturesForEnvironment(adventureId, env);
+      if (exposed.length === 0) continue;
+
+      for (const rule of bundled) {
+        const threshold = Number(rule.triggerAfterSeconds ?? 0);
+        if (threshold <= 0 || elapsedSeconds < threshold) continue;
+
+        const missingTargets = exposed.filter(
+          (c) => !checkExistingStmt.get(adventureId, c.id, String(env.id), rule.id)
+        );
+        if (missingTargets.length > 0) {
+          pending.push({ envRow: env, rule, targets: missingTargets });
+        }
+      }
+    }
+
+    return pending;
   }
 
   // ==========================================================================
@@ -195,6 +297,22 @@ export function registerClockWeatherMemoriesRoutes(
         createdAt: String(m.created_at),
       }));
 
+    // Custom Categories (Global + Adventure-scoped)
+    const categoryRows = db.sqlite
+      .prepare(
+        'SELECT * FROM custom_categories WHERE adventure_id IS NULL OR adventure_id = ? ORDER BY adventure_id IS NULL DESC, name ASC'
+      )
+      .all(adventureId) as Array<Record<string, unknown>>;
+
+    const customCategories: CustomCategoryRecord[] = categoryRows.map((cat) => ({
+      id: String(cat.id),
+      adventureId: cat.adventure_id ? String(cat.adventure_id) : null,
+      domain: cat.domain as CustomCategoryRecord['domain'],
+      name: String(cat.name),
+      color: String(cat.color ?? '#d97706'),
+      description: String(cat.description ?? ''),
+    }));
+
     // Modifier Presets (System + Adventure custom)
     const presetRows = db.sqlite
       .prepare(
@@ -207,9 +325,11 @@ export function registerClockWeatherMemoriesRoutes(
       adventureId: p.adventure_id ? String(p.adventure_id) : null,
       name: String(p.name),
       category: p.category as ModifierPresetRecord['category'],
+      customCategoryLabel: p.custom_category_label ? String(p.custom_category_label) : null,
       description: String(p.description ?? ''),
       defaultStatModifiers: JSON.parse(String(p.default_stat_modifiers ?? '[]')) as StatModifierRule[],
       defaultActionModifiers: JSON.parse(String(p.default_action_modifiers ?? '{}')) as ActionModifiersMap,
+      bundledEffects: JSON.parse(String(p.bundled_effects_json ?? '[]')) as BundledEffectRule[],
       isSystemPreset: Boolean(p.is_system_preset),
     }));
 
@@ -227,9 +347,12 @@ export function registerClockWeatherMemoriesRoutes(
         presetId: e.preset_id ? String(e.preset_id) : null,
         name: String(e.name),
         category: e.category as EnvironmentStateRecord['category'],
+        customCategoryLabel: e.custom_category_label ? String(e.custom_category_label) : null,
         description: String(e.description ?? ''),
         defaultStatModifiers: JSON.parse(String(e.default_stat_modifiers ?? '[]')) as StatModifierRule[],
         defaultActionModifiers: JSON.parse(String(e.default_action_modifiers ?? '{}')) as ActionModifiersMap,
+        bundledEffects: JSON.parse(String(e.bundled_effects_json ?? '[]')) as BundledEffectRule[],
+        activatedAtTick: Number(e.activated_at_tick ?? 0),
         isMandatory: Boolean(e.is_mandatory),
         isActive: Boolean(e.is_active),
         visibilityScope: e.visibility_scope as VisibilityScope,
@@ -259,10 +382,12 @@ export function registerClockWeatherMemoriesRoutes(
           name: String(e.name),
           description: String(e.description ?? ''),
           category: e.category as ActiveEffectRecord['category'],
+          customCategoryLabel: e.custom_category_label ? String(e.custom_category_label) : null,
           targetType: e.target_type as ActiveEffectRecord['targetType'],
           targetId: String(e.target_id),
           targetName: e.resolved_target_name ? String(e.resolved_target_name) : null,
           sourceEnvironmentId: e.source_environment_id ? String(e.source_environment_id) : null,
+          sourceRuleId: e.source_rule_id ? String(e.source_rule_id) : null,
           presetId: e.preset_id ? String(e.preset_id) : null,
           statModifiers: JSON.parse(String(e.stat_modifiers ?? '[]')) as StatModifierRule[],
           actionModifiers: JSON.parse(String(e.action_modifiers ?? '{}')) as ActionModifiersMap,
@@ -557,6 +682,7 @@ export function registerClockWeatherMemoriesRoutes(
       systemLogs: visibleLogs.filter((l) => l.channel === 'system'),
       muralPosts,
       modifierPresets,
+      customCategories,
       environmentStates,
       activeEffects,
       turnLocks,
@@ -740,6 +866,17 @@ export function registerClockWeatherMemoriesRoutes(
       };
     });
 
+    // 5. Progressive Environmental Exposure Triggers (e.g., Dehydration after 2h, Sunstroke after 4h)
+    const pendingExposure = computePendingExposureTriggers(adventureId, toTick);
+    const triggeredExposureEffects = pendingExposure.map((item) => ({
+      environmentId: String(item.envRow.id),
+      environmentName: String(item.envRow.name),
+      effectRuleId: item.rule.id,
+      effectName: item.rule.name,
+      exposedHoursLabel: formatExposureDurationLabel(Number(item.rule.triggerAfterSeconds)),
+      affectedCount: item.targets.length,
+    }));
+
     const preview: ClockAdvancePreviewPayload = {
       stepsAdvanced: steps,
       clockScale: adv.clock_scale,
@@ -750,6 +887,7 @@ export function registerClockWeatherMemoriesRoutes(
       expiringEffects,
       decayingMemories,
       turnLocksProgress,
+      triggeredExposureEffects,
     };
 
     return preview;
@@ -909,12 +1047,61 @@ export function registerClockWeatherMemoriesRoutes(
         }
       }
 
-      // 4. Persist Turn Summary Snapshot & Logs
+      // 4. Apply Progressive Environmental Exposure Effects (e.g., Arid Heat -> Dehydration -> Sunstroke)
+      const pendingExposure = computePendingExposureTriggers(adventureId, toTick);
+      const triggeredExposureLabels: string[] = [];
+      if (pendingExposure.length > 0) {
+        const insExposureEffect = db.sqlite.prepare(`
+          INSERT INTO active_effects (
+            id, adventure_id, name, description, category, custom_category_label,
+            target_type, target_id, source_environment_id, source_rule_id, preset_id,
+            stat_modifiers, action_modifiers, duration_type, started_at_tick, status, visibility_scope
+          ) VALUES (?, ?, ?, ?, ?, ?, 'creature', ?, ?, ?, ?, ?, ?, 'unlimited', ?, 'active', ?)
+        `);
+
+        for (const item of pendingExposure) {
+          const envId = String(item.envRow.id);
+          const envName = String(item.envRow.name);
+          const envPresetId = item.envRow.preset_id ? String(item.envRow.preset_id) : null;
+          const envScope = String(item.envRow.visibility_scope ?? 'public');
+          const customCat =
+            item.rule.customCategoryLabel ??
+            (item.envRow.custom_category_label
+              ? String(item.envRow.custom_category_label)
+              : null);
+
+          for (const target of item.targets) {
+            insExposureEffect.run(
+              crypto.randomUUID(),
+              adventureId,
+              item.rule.name,
+              item.rule.description || `Exposição prolongada a ${envName}`,
+              item.rule.effectCategory || 'condition',
+              customCat,
+              target.id,
+              envId,
+              item.rule.id,
+              envPresetId,
+              JSON.stringify(item.rule.statModifiers ?? []),
+              JSON.stringify(item.rule.actionModifiers ?? {}),
+              toTick,
+              envScope
+            );
+          }
+
+          triggeredExposureLabels.push(
+            `${item.rule.name} (${envName} • ${item.targets.length} criatura(s))`
+          );
+        }
+      }
+
+      // 5. Persist Turn Summary Snapshot & Logs
       const summaryId = crypto.randomUUID();
       const summaryPayload = {
         expiredEffectsCount: expiring.length,
         expiredEffectNames: expiring.map((e) => String(e.name)),
         completedLocks: completedLockTitles,
+        triggeredExposureEffects: triggeredExposureLabels,
       };
 
       db.sqlite
@@ -1097,9 +1284,299 @@ export function registerClockWeatherMemoriesRoutes(
   });
 
   // ==========================================================================
-  // 4. Weather, Mandatory Environments & Individually Editable Effects
+  // 4. Custom Categories, Multi-Effect Modifier Presets & Mandatory Environments
   // ==========================================================================
 
+  const statModifierSchema = z.object({
+    fieldKey: z.string().trim().min(1).max(60),
+    op: z.enum(['add', 'set']),
+    value: z.number(),
+  });
+
+  const bundledEffectRuleSchema = z.object({
+    id: z.string().trim().min(1).max(80).optional(),
+    name: z.string().trim().min(1).max(90),
+    effectCategory: z
+      .enum(['weather', 'terrain', 'buff', 'debuff', 'condition'])
+      .default('condition'),
+    customCategoryLabel: z.string().trim().max(60).nullable().optional(),
+    description: z.string().trim().max(400).default(''),
+    triggerAfterSeconds: z.number().int().min(0).max(2592000).default(0),
+    statModifiers: z.array(statModifierSchema).default([]),
+    actionModifiers: z.record(z.string(), z.number()).default({}),
+  });
+
+  // --- 4A. Custom Categories (`environment`, `preset`, `class`) ---
+  app.post('/api/adventures/:adventureId/categories', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const adventureId = String((req.params as { adventureId: string }).adventureId);
+    const adv = getAdventureRow(adventureId);
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre cria categorias customizadas.' });
+    }
+
+    const schema = z.object({
+      domain: z.enum(['environment', 'preset', 'class']),
+      name: z.string().trim().min(1).max(60),
+      color: z.string().trim().min(3).max(24).default('#d97706'),
+      description: z.string().trim().max(300).default(''),
+      isGlobal: z.boolean().default(false),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados da categoria inválidos.' });
+
+    const d = parsed.data;
+    const id = crypto.randomUUID();
+    db.sqlite
+      .prepare(
+        `INSERT INTO custom_categories (id, adventure_id, domain, name, color, description)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, d.isGlobal ? null : adventureId, d.domain, d.name, d.color, d.description);
+
+    emitAdventureSync(adventureId);
+    return { id };
+  });
+
+  app.patch('/api/categories/:categoryId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const categoryId = String((req.params as { categoryId: string }).categoryId);
+    const cat = db.sqlite
+      .prepare('SELECT * FROM custom_categories WHERE id = ?')
+      .get(categoryId) as Record<string, unknown> | undefined;
+    if (!cat) return reply.code(404).send({ error: 'Categoria não encontrada.' });
+
+    if (cat.adventure_id) {
+      const adv = getAdventureRow(String(cat.adventure_id));
+      if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+        return reply.code(403).send({ error: 'Apenas o Mestre edita esta categoria.' });
+      }
+    }
+
+    const schema = z.object({
+      name: z.string().trim().min(1).max(60).optional(),
+      color: z.string().trim().min(3).max(24).optional(),
+      description: z.string().trim().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+
+    const d = parsed.data;
+    db.sqlite
+      .prepare(
+        'UPDATE custom_categories SET name = ?, color = ?, description = ? WHERE id = ?'
+      )
+      .run(
+        d.name ?? String(cat.name),
+        d.color ?? String(cat.color ?? '#d97706'),
+        d.description === undefined ? String(cat.description ?? '') : d.description,
+        categoryId
+      );
+
+    if (cat.adventure_id) emitAdventureSync(String(cat.adventure_id));
+    return { ok: true };
+  });
+
+  app.delete('/api/categories/:categoryId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const categoryId = String((req.params as { categoryId: string }).categoryId);
+    const cat = db.sqlite
+      .prepare('SELECT * FROM custom_categories WHERE id = ?')
+      .get(categoryId) as Record<string, unknown> | undefined;
+    if (!cat) return reply.code(404).send({ error: 'Categoria não encontrada.' });
+
+    if (cat.adventure_id) {
+      const adv = getAdventureRow(String(cat.adventure_id));
+      if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+        return reply.code(403).send({ error: 'Apenas o Mestre remove categorias.' });
+      }
+    }
+
+    db.sqlite.prepare('DELETE FROM custom_categories WHERE id = ?').run(categoryId);
+    if (cat.adventure_id) emitAdventureSync(String(cat.adventure_id));
+    return { ok: true };
+  });
+
+  // --- 4B. Modifier & Multi-Effect Climate Presets CRUD ---
+  app.post('/api/adventures/:adventureId/modifier-presets', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const adventureId = String((req.params as { adventureId: string }).adventureId);
+    const adv = getAdventureRow(adventureId);
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre cria presets de clima e condições.' });
+    }
+
+    const schema = z.object({
+      name: z.string().trim().min(1).max(90),
+      category: z.enum(['weather', 'terrain', 'buff', 'debuff', 'status']).default('weather'),
+      customCategoryLabel: z.string().trim().max(60).nullable().optional(),
+      description: z.string().trim().max(500).default(''),
+      defaultStatModifiers: z.array(statModifierSchema).default([]),
+      defaultActionModifiers: z.record(z.string(), z.number()).default({}),
+      bundledEffects: z.array(bundledEffectRuleSchema).default([]),
+      isGlobal: z.boolean().default(false),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados do preset inválidos.' });
+
+    const d = parsed.data;
+    const id = crypto.randomUUID();
+    const normalizedBundled: BundledEffectRule[] = d.bundledEffects.map((r) => ({
+      id: r.id || crypto.randomUUID(),
+      name: r.name,
+      effectCategory: r.effectCategory,
+      customCategoryLabel: r.customCategoryLabel ?? null,
+      description: r.description,
+      triggerAfterSeconds: r.triggerAfterSeconds,
+      statModifiers: r.statModifiers,
+      actionModifiers: r.actionModifiers as ActionModifiersMap,
+    }));
+
+    db.sqlite
+      .prepare(
+        `INSERT INTO modifier_presets (
+          id, adventure_id, name, category, custom_category_label, description,
+          default_stat_modifiers, default_action_modifiers, bundled_effects_json, is_system_preset
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+      )
+      .run(
+        id,
+        d.isGlobal ? null : adventureId,
+        d.name,
+        d.category,
+        d.customCategoryLabel ?? null,
+        d.description,
+        JSON.stringify(d.defaultStatModifiers),
+        JSON.stringify(d.defaultActionModifiers),
+        JSON.stringify(normalizedBundled)
+      );
+
+    emitAdventureSync(adventureId);
+    return { id };
+  });
+
+  app.patch('/api/modifier-presets/:presetId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const presetId = String((req.params as { presetId: string }).presetId);
+    const preset = db.sqlite
+      .prepare('SELECT * FROM modifier_presets WHERE id = ?')
+      .get(presetId) as Record<string, unknown> | undefined;
+    if (!preset) return reply.code(404).send({ error: 'Preset não encontrado.' });
+
+    if (preset.adventure_id) {
+      const adv = getAdventureRow(String(preset.adventure_id));
+      if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+        return reply.code(403).send({ error: 'Apenas o Mestre edita este preset.' });
+      }
+    } else {
+      const gmCheck = db.sqlite
+        .prepare(
+          "SELECT 1 FROM campaign_members WHERE user_id = ? AND role IN ('gm', 'co_gm') LIMIT 1"
+        )
+        .get(user.id);
+      if (!gmCheck && user.platformRole === 'user') {
+        return reply.code(403).send({ error: 'Apenas Mestres editam presets de clima/condição.' });
+      }
+    }
+
+    const schema = z.object({
+      adventureId: z.string().uuid().optional(),
+      name: z.string().trim().min(1).max(90).optional(),
+      category: z.enum(['weather', 'terrain', 'buff', 'debuff', 'status']).optional(),
+      customCategoryLabel: z.string().trim().max(60).nullable().optional(),
+      description: z.string().trim().max(500).optional(),
+      defaultStatModifiers: z.array(statModifierSchema).optional(),
+      defaultActionModifiers: z.record(z.string(), z.number()).optional(),
+      bundledEffects: z.array(bundledEffectRuleSchema).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+
+    const d = parsed.data;
+    const normalizedBundled = d.bundledEffects
+      ? d.bundledEffects.map((r) => ({
+          id: r.id || crypto.randomUUID(),
+          name: r.name,
+          effectCategory: r.effectCategory,
+          customCategoryLabel: r.customCategoryLabel ?? null,
+          description: r.description,
+          triggerAfterSeconds: r.triggerAfterSeconds,
+          statModifiers: r.statModifiers,
+          actionModifiers: r.actionModifiers as ActionModifiersMap,
+        }))
+      : undefined;
+
+    db.sqlite
+      .prepare(
+        `UPDATE modifier_presets
+         SET name = ?, category = ?, custom_category_label = ?, description = ?,
+             default_stat_modifiers = ?, default_action_modifiers = ?, bundled_effects_json = ?
+         WHERE id = ?`
+      )
+      .run(
+        d.name ?? String(preset.name),
+        d.category ?? String(preset.category),
+        d.customCategoryLabel === undefined
+          ? (preset.custom_category_label as string | null)
+          : d.customCategoryLabel,
+        d.description === undefined ? String(preset.description ?? '') : d.description,
+        d.defaultStatModifiers
+          ? JSON.stringify(d.defaultStatModifiers)
+          : String(preset.default_stat_modifiers ?? '[]'),
+        d.defaultActionModifiers
+          ? JSON.stringify(d.defaultActionModifiers)
+          : String(preset.default_action_modifiers ?? '{}'),
+        normalizedBundled
+          ? JSON.stringify(normalizedBundled)
+          : String(preset.bundled_effects_json ?? '[]'),
+        presetId
+      );
+
+    if (preset.adventure_id) {
+      emitAdventureSync(String(preset.adventure_id));
+    } else if (d.adventureId) {
+      emitAdventureSync(d.adventureId);
+    }
+    return { ok: true };
+  });
+
+  app.delete('/api/modifier-presets/:presetId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const presetId = String((req.params as { presetId: string }).presetId);
+    const preset = db.sqlite
+      .prepare('SELECT * FROM modifier_presets WHERE id = ?')
+      .get(presetId) as Record<string, unknown> | undefined;
+    if (!preset) return reply.code(404).send({ error: 'Preset não encontrado.' });
+
+    if (Boolean(preset.is_system_preset)) {
+      return reply.code(400).send({ error: 'Presets oficiais de sistema podem ser editados, mas não excluídos.' });
+    }
+
+    if (preset.adventure_id) {
+      const adv = getAdventureRow(String(preset.adventure_id));
+      if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+        return reply.code(403).send({ error: 'Apenas o Mestre remove este preset.' });
+      }
+    }
+
+    db.sqlite.prepare('DELETE FROM modifier_presets WHERE id = ?').run(presetId);
+    if (preset.adventure_id) emitAdventureSync(String(preset.adventure_id));
+    return { ok: true };
+  });
+
+  // --- 4C. Activate Weather / Environment (Multi-Effect Immediate + Timed Exposure) ---
   app.post('/api/adventures/:adventureId/environments', async (req, reply) => {
     const user = requireAuth(db, req, reply);
     if (!user) return;
@@ -1112,19 +1589,14 @@ export function registerClockWeatherMemoriesRoutes(
 
     const schema = z.object({
       presetId: z.string().nullable().optional(),
+      mapId: z.string().uuid().nullable().optional(),
       name: z.string().trim().min(1).max(90).optional(),
       category: z.enum(['weather', 'terrain', 'ambient']).default('weather'),
+      customCategoryLabel: z.string().trim().max(60).nullable().optional(),
       description: z.string().trim().max(500).default(''),
-      defaultStatModifiers: z
-        .array(
-          z.object({
-            fieldKey: z.string(),
-            op: z.enum(['add', 'set']),
-            value: z.number(),
-          })
-        )
-        .optional(),
+      defaultStatModifiers: z.array(statModifierSchema).optional(),
       defaultActionModifiers: z.record(z.string(), z.number()).optional(),
+      bundledEffects: z.array(bundledEffectRuleSchema).optional(),
       isMandatory: z.boolean().default(true),
       visibilityScope: z.enum(['public', 'gm_only']).default('public'),
     });
@@ -1134,9 +1606,21 @@ export function registerClockWeatherMemoriesRoutes(
     const d = parsed.data;
     let resolvedName = d.name ?? 'Estado Ambiental';
     let resolvedDesc = d.description;
+    let resolvedCategory: 'weather' | 'terrain' | 'ambient' = d.category;
+    let resolvedCustomCat: string | null = d.customCategoryLabel ?? null;
     let resolvedStats: StatModifierRule[] = d.defaultStatModifiers ?? [];
     let resolvedActions: ActionModifiersMap =
       (d.defaultActionModifiers as ActionModifiersMap | undefined) ?? {};
+    let resolvedBundled: BundledEffectRule[] = (d.bundledEffects ?? []).map((r) => ({
+      id: r.id || crypto.randomUUID(),
+      name: r.name,
+      effectCategory: r.effectCategory,
+      customCategoryLabel: r.customCategoryLabel ?? null,
+      description: r.description,
+      triggerAfterSeconds: r.triggerAfterSeconds,
+      statModifiers: r.statModifiers,
+      actionModifiers: r.actionModifiers as ActionModifiersMap,
+    }));
 
     if (d.presetId) {
       const preset = db.sqlite
@@ -1145,11 +1629,20 @@ export function registerClockWeatherMemoriesRoutes(
       if (preset) {
         resolvedName = d.name || String(preset.name);
         resolvedDesc = d.description || String(preset.description ?? '');
+        if (preset.category === 'terrain') resolvedCategory = 'terrain';
+        if (d.customCategoryLabel === undefined && preset.custom_category_label) {
+          resolvedCustomCat = String(preset.custom_category_label);
+        }
         if (!d.defaultStatModifiers) {
           resolvedStats = JSON.parse(String(preset.default_stat_modifiers ?? '[]')) as StatModifierRule[];
         }
         if (!d.defaultActionModifiers) {
           resolvedActions = JSON.parse(String(preset.default_action_modifiers ?? '{}')) as ActionModifiersMap;
+        }
+        if (!d.bundledEffects) {
+          resolvedBundled = JSON.parse(
+            String(preset.bundled_effects_json ?? '[]')
+          ) as BundledEffectRule[];
         }
       }
     }
@@ -1161,54 +1654,102 @@ export function registerClockWeatherMemoriesRoutes(
       db.sqlite
         .prepare(
           `INSERT INTO environment_states (
-            id, adventure_id, preset_id, name, category, description,
-            default_stat_modifiers, default_action_modifiers, is_mandatory, is_active, visibility_scope
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+            id, adventure_id, map_id, preset_id, name, category, custom_category_label, description,
+            default_stat_modifiers, default_action_modifiers, bundled_effects_json,
+            activated_at_tick, is_mandatory, is_active, visibility_scope
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
         )
         .run(
           envId,
           adventureId,
+          d.mapId ?? null,
           d.presetId ?? null,
           resolvedName,
-          d.category,
+          resolvedCategory,
+          resolvedCustomCat,
           resolvedDesc,
           JSON.stringify(resolvedStats),
           JSON.stringify(resolvedActions),
+          JSON.stringify(resolvedBundled),
+          currentTick,
           d.isMandatory ? 1 : 0,
           d.visibilityScope
         );
 
-      // Mandatory Environment Propagation: copy editable `active_effect` onto every exposed creature!
+      // Mandatory Environment Propagation: apply ALL immediate (`triggerAfterSeconds <= 0`) bundled effects
+      // OR fallback to the base stat/action modifiers onto every exposed creature!
       if (d.isMandatory) {
-        const exposedCreatures = db.sqlite
-          .prepare(
-            "SELECT id FROM creatures WHERE adventure_id = ? AND is_archived = 0 AND kind != 'monster_template'"
-          )
-          .all(adventureId) as Array<{ id: string }>;
+        const exposedCreatures = d.mapId
+          ? (db.sqlite
+              .prepare(
+                `SELECT DISTINCT c.id
+                 FROM map_tokens mt
+                 JOIN creatures c ON c.id = mt.creature_id
+                 WHERE mt.map_id = ? AND c.adventure_id = ? AND c.is_archived = 0 AND c.kind != 'monster_template'`
+              )
+              .all(d.mapId, adventureId) as Array<{ id: string }>)
+          : (db.sqlite
+              .prepare(
+                "SELECT id FROM creatures WHERE adventure_id = ? AND is_archived = 0 AND kind != 'monster_template'"
+              )
+              .all(adventureId) as Array<{ id: string }>);
 
         const insEff = db.sqlite.prepare(`
           INSERT INTO active_effects (
-            id, adventure_id, name, description, category, target_type, target_id,
-            source_environment_id, preset_id, stat_modifiers, action_modifiers,
-            duration_type, started_at_tick, status, visibility_scope
-          ) VALUES (?, ?, ?, ?, ?, 'creature', ?, ?, ?, ?, ?, 'unlimited', ?, 'active', ?)
+            id, adventure_id, name, description, category, custom_category_label,
+            target_type, target_id, source_environment_id, source_rule_id, preset_id,
+            stat_modifiers, action_modifiers, duration_type, started_at_tick, status, visibility_scope
+          ) VALUES (?, ?, ?, ?, ?, ?, 'creature', ?, ?, ?, ?, ?, ?, 'unlimited', ?, 'active', ?)
         `);
 
-        for (const c of exposedCreatures) {
-          insEff.run(
-            crypto.randomUUID(),
-            adventureId,
-            resolvedName,
-            resolvedDesc,
-            d.category === 'terrain' ? 'terrain' : 'weather',
-            c.id,
-            envId,
-            d.presetId ?? null,
-            JSON.stringify(resolvedStats),
-            JSON.stringify(resolvedActions),
-            currentTick,
-            d.visibilityScope
-          );
+        const immediateRules = resolvedBundled.filter(
+          (r) => Number(r.triggerAfterSeconds ?? 0) <= 0
+        );
+
+        if (immediateRules.length > 0) {
+          for (const rule of immediateRules) {
+            for (const c of exposedCreatures) {
+              insEff.run(
+                crypto.randomUUID(),
+                adventureId,
+                rule.name,
+                rule.description || resolvedDesc,
+                rule.effectCategory || (resolvedCategory === 'terrain' ? 'terrain' : 'weather'),
+                rule.customCategoryLabel ?? resolvedCustomCat,
+                c.id,
+                envId,
+                rule.id,
+                d.presetId ?? null,
+                JSON.stringify(rule.statModifiers ?? []),
+                JSON.stringify(rule.actionModifiers ?? {}),
+                currentTick,
+                d.visibilityScope
+              );
+            }
+          }
+        } else if (
+          resolvedBundled.length === 0 ||
+          resolvedStats.length > 0 ||
+          Object.keys(resolvedActions).length > 0
+        ) {
+          for (const c of exposedCreatures) {
+            insEff.run(
+              crypto.randomUUID(),
+              adventureId,
+              resolvedName,
+              resolvedDesc,
+              resolvedCategory === 'terrain' ? 'terrain' : 'weather',
+              resolvedCustomCat,
+              c.id,
+              envId,
+              null,
+              d.presetId ?? null,
+              JSON.stringify(resolvedStats),
+              JSON.stringify(resolvedActions),
+              currentTick,
+              d.visibilityScope
+            );
+          }
         }
       }
     });
@@ -1270,6 +1811,7 @@ export function registerClockWeatherMemoriesRoutes(
       name: z.string().trim().min(1).max(90),
       description: z.string().trim().max(400).default(''),
       category: z.enum(['buff', 'debuff', 'condition', 'weather', 'terrain', 'light']).default('buff'),
+      customCategoryLabel: z.string().trim().max(60).nullable().optional(),
       statModifiers: z
         .array(
           z.object({
@@ -1297,10 +1839,10 @@ export function registerClockWeatherMemoriesRoutes(
     db.sqlite
       .prepare(
         `INSERT INTO active_effects (
-          id, adventure_id, name, description, category, target_type, target_id,
+          id, adventure_id, name, description, category, custom_category_label, target_type, target_id,
           stat_modifiers, action_modifiers, duration_type, duration_ticks,
           started_at_tick, expires_at_tick, status, visibility_scope
-        ) VALUES (?, ?, ?, ?, ?, 'creature', ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, 'creature', ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
       )
       .run(
         effId,
@@ -1308,6 +1850,7 @@ export function registerClockWeatherMemoriesRoutes(
         d.name,
         d.description,
         d.category,
+        d.customCategoryLabel ?? null,
         d.targetCreatureId,
         JSON.stringify(d.statModifiers),
         JSON.stringify(d.actionModifiers),
@@ -1339,6 +1882,9 @@ export function registerClockWeatherMemoriesRoutes(
     }
 
     const schema = z.object({
+      name: z.string().trim().min(1).max(90).optional(),
+      description: z.string().trim().max(400).optional(),
+      customCategoryLabel: z.string().trim().max(60).nullable().optional(),
       statModifiers: z
         .array(
           z.object({
@@ -1365,9 +1911,14 @@ export function registerClockWeatherMemoriesRoutes(
     } else {
       db.sqlite
         .prepare(
-          'UPDATE active_effects SET stat_modifiers = ?, action_modifiers = ? WHERE id = ?'
+          'UPDATE active_effects SET name = ?, description = ?, custom_category_label = ?, stat_modifiers = ?, action_modifiers = ? WHERE id = ?'
         )
         .run(
+          d.name ?? String(eff.name),
+          d.description === undefined ? String(eff.description ?? '') : d.description,
+          d.customCategoryLabel === undefined
+            ? (eff.custom_category_label as string | null)
+            : d.customCategoryLabel,
           d.statModifiers
             ? JSON.stringify(d.statModifiers)
             : String(eff.stat_modifiers ?? '[]'),

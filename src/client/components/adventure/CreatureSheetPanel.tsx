@@ -46,6 +46,7 @@ interface CreatureSheetPanelProps {
   workspace: AdventureWorkspacePayload;
   stage2?: Stage2SupplementPayload | null;
   creature: CreatureRecord;
+  currentRoomName?: string | null;
   currentUserId: string;
   onRefresh: () => Promise<void>;
   onSelectCreature: (creatureId: string) => void;
@@ -58,6 +59,7 @@ export function CreatureSheetPanel({
   workspace,
   stage2,
   creature,
+  currentRoomName,
   currentUserId,
   onRefresh,
   onSelectCreature,
@@ -83,6 +85,14 @@ export function CreatureSheetPanel({
   const [newFieldKey, setNewFieldKey] = useState('');
   const [newFieldLabel, setNewFieldLabel] = useState('');
   const [newFieldType, setNewFieldType] = useState<SheetFieldType>('number');
+  const [newFieldBoolWidget, setNewFieldBoolWidget] = useState(false);
+  const [newFieldItemSlot, setNewFieldItemSlot] = useState<
+    '' | 'weapon' | 'armor' | 'shield' | 'luggage'
+  >('');
+  const [newFieldIsHp, setNewFieldIsHp] = useState(false);
+  const [newFieldIsMov, setNewFieldIsMov] = useState(false);
+  const [newFieldIsInit, setNewFieldIsInit] = useState(false);
+  const [newFieldIsDef, setNewFieldIsDef] = useState(false);
   const [newFieldFormula, setNewFieldFormula] = useState('10 + mod(sab)');
   const [newFieldScope, setNewFieldScope] = useState<'public' | 'gm_only'>('public');
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -90,6 +100,8 @@ export function CreatureSheetPanel({
   // Save as Template Modal
   const [saveTplOpen, setSaveTplOpen] = useState(false);
   const [tplName, setTplName] = useState('');
+  const [tplFamily, setTplFamily] = useState('Personalizado');
+  const [tplVersion, setTplVersion] = useState('v1.0');
   const [tplDesc, setTplDesc] = useState('');
 
   // Link Companion Modal
@@ -244,6 +256,10 @@ export function CreatureSheetPanel({
   async function handleCreateField(e: React.FormEvent) {
     e.preventDefault();
     setFieldError(null);
+    const cfg: Record<string, unknown> = {};
+    if (newFieldType === 'number' && newFieldBoolWidget) cfg.widget = 'boolean';
+    if (newFieldItemSlot) cfg.itemSlotCategory = newFieldItemSlot;
+
     try {
       await apiFetch(`/api/adventures/${workspace.adventure.id}/fields`, {
         method: 'POST',
@@ -253,12 +269,23 @@ export function CreatureSheetPanel({
           label: newFieldLabel,
           fieldType: newFieldType,
           formulaExpr: newFieldType === 'formula' ? newFieldFormula : null,
+          config: cfg,
+          isHpStat: newFieldIsHp,
+          isMovementStat: newFieldIsMov,
+          isInitiativeStat: newFieldIsInit,
+          isDefenseStat: newFieldIsDef,
           visibilityScope: newFieldScope,
         },
       });
       setAddFieldOpen(false);
       setNewFieldKey('');
       setNewFieldLabel('');
+      setNewFieldBoolWidget(false);
+      setNewFieldItemSlot('');
+      setNewFieldIsHp(false);
+      setNewFieldIsMov(false);
+      setNewFieldIsInit(false);
+      setNewFieldIsDef(false);
       await onRefresh();
     } catch (err) {
       setFieldError(err instanceof Error ? err.message : 'Erro ao criar campo.');
@@ -285,7 +312,12 @@ export function CreatureSheetPanel({
     e.preventDefault();
     await apiFetch(`/api/adventures/${workspace.adventure.id}/save-as-template`, {
       method: 'POST',
-      json: { name: tplName, description: tplDesc },
+      json: {
+        name: tplName,
+        systemFamily: tplFamily || 'Personalizado',
+        versionLabel: tplVersion || 'v1.0',
+        description: tplDesc,
+      },
     });
     setSaveTplOpen(false);
     setTplName('');
@@ -638,6 +670,18 @@ export function CreatureSheetPanel({
                       : '🌐 Público'}
                 </span>
               )}
+              {currentRoomName && (
+                <span
+                  className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+                  style={{
+                    background: 'var(--bg-elevated)',
+                    borderColor: 'var(--accent-amber)',
+                    color: 'var(--accent-amber)',
+                  }}
+                >
+                  🏛️ {currentRoomName}
+                </span>
+              )}
             </div>
 
             <div
@@ -657,6 +701,69 @@ export function CreatureSheetPanel({
                 Controle: <strong>{creature.controllerDisplayName ?? 'Mestre (GM)'}</strong>
               </span>
             </div>
+
+            {/* Bound System Role Badges (HP, Defense/AC, Movement, Initiative) */}
+            {(() => {
+              const hpF = workspace.sheetFields.find((f) => f.isHpStat);
+              const defF = workspace.sheetFields.find((f) => f.isDefenseStat);
+              const movF = workspace.sheetFields.find((f) => f.isMovementStat);
+              const iniF = workspace.sheetFields.find((f) => f.isInitiativeStat);
+
+              const readScalar = (f?: AdventureSheetField) => {
+                if (!f) return null;
+                const rv = creature.fieldValues[f.id] ?? f.defaultValue;
+                if ('current' in rv && 'max' in rv) return `${rv.current}/${rv.max}`;
+                if ('cached_value' in rv) return String(rv.cached_value);
+                if ('value' in rv) {
+                  const { delta } = computeEffectiveFieldDelta(f.fieldKey);
+                  return String(Number(rv.value) + delta);
+                }
+                return null;
+              };
+
+              const hpVal = readScalar(hpF);
+              const defVal = readScalar(defF);
+              const movVal = readScalar(movF);
+              const iniVal = readScalar(iniF);
+
+              if (!hpVal && !defVal && !movVal && !iniVal) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] font-mono-tabular">
+                  {hpVal && (
+                    <span
+                      className="px-2 py-0.5 rounded-lg border font-bold"
+                      style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      ❤️ {hpF?.label}: {hpVal}
+                    </span>
+                  )}
+                  {defVal && (
+                    <span
+                      className="px-2 py-0.5 rounded-lg border font-bold"
+                      style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      🛡️ {defF?.label}: {defVal}
+                    </span>
+                  )}
+                  {movVal && (
+                    <span
+                      className="px-2 py-0.5 rounded-lg border font-bold"
+                      style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      🦶 {movVal}m
+                    </span>
+                  )}
+                  {iniVal && (
+                    <span
+                      className="px-2 py-0.5 rounded-lg border font-bold"
+                      style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      ⚡ Inic.: {Number(iniVal) >= 0 ? `+${iniVal}` : iniVal}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -874,6 +981,36 @@ export function CreatureSheetPanel({
 
                         {field.fieldType === 'number' && (() => {
                           const num = 'value' in rawVal ? Number(rawVal.value) : 0;
+
+                          if (field.config.widget === 'boolean') {
+                            const checked = Boolean(num);
+                            const chkId = `chk-${creature.id}-${field.id}`;
+                            return (
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    id={chkId}
+                                    type="checkbox"
+                                    disabled={!canEditCreature}
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      void updateFieldValue(field.id, {
+                                        value: e.target.checked ? 1 : 0,
+                                      })
+                                    }
+                                    className="w-4 h-4 cursor-pointer"
+                                  />
+                                  <label htmlFor={chkId} className="font-bold cursor-pointer">
+                                    {checked ? 'Sim / Ativo' : 'Não / Inativo'}
+                                  </label>
+                                </div>
+                                <span className="text-[11px] font-mono-tabular" style={{ color: 'var(--fg-muted)' }}>
+                                  @{field.fieldKey}
+                                </span>
+                              </div>
+                            );
+                          }
+
                           const { delta, sources } = computeEffectiveFieldDelta(field.fieldKey);
                           const effectiveNum = num + delta;
                           const showOdMod = isAttributesGrid;
@@ -1094,35 +1231,147 @@ export function CreatureSheetPanel({
 
                         {field.fieldType === 'text' && (() => {
                           const txt = 'text' in rawVal ? rawVal.text : '';
+                          const slotCat = field.config.itemSlotCategory;
+                          const isClassField =
+                            /classe|class|arquetipo|arquétipo|ocupac|role/i.test(
+                              `${field.fieldKey} ${field.label}`
+                            );
+                          const classCats = (stage2?.customCategories ?? []).filter(
+                            (c) => c.domain === 'class'
+                          );
+                          const listId = isClassField && classCats.length > 0
+                            ? `class-cat-${creature.id}-${field.id}`
+                            : undefined;
+
                           return (
-                            <input
-                              disabled={!canEditCreature}
-                              aria-label={field.label}
-                              defaultValue={txt}
-                              key={`${creature.id}-${field.id}-${txt}`}
-                              onBlur={(e) => {
-                                if (e.target.value !== txt) {
-                                  void updateFieldValue(field.id, { text: e.target.value });
-                                }
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg border font-semibold"
-                              style={{
-                                background: 'var(--bg-inset)',
-                                borderColor: 'var(--border-subtle)',
-                              }}
-                            />
+                            <div className="flex flex-col gap-1.5">
+                              <input
+                                disabled={!canEditCreature}
+                                aria-label={field.label}
+                                list={listId}
+                                defaultValue={txt}
+                                key={`${creature.id}-${field.id}-${txt}`}
+                                onBlur={(e) => {
+                                  if (e.target.value !== txt) {
+                                    void updateFieldValue(field.id, { text: e.target.value });
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border font-semibold"
+                                style={{
+                                  background: 'var(--bg-inset)',
+                                  borderColor: 'var(--border-subtle)',
+                                }}
+                              />
+                              {listId && (
+                                <datalist id={listId}>
+                                  {classCats.map((cc) => (
+                                    <option key={cc.id} value={cc.name} />
+                                  ))}
+                                </datalist>
+                              )}
+
+                              {slotCat && canEditCreature && (
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    aria-label={`Vincular item do inventário em ${field.label}`}
+                                    value=""
+                                    onChange={(e) => {
+                                      const picked = creatureItems.find(
+                                        (it) => it.id === e.target.value
+                                      );
+                                      if (!picked) return;
+                                      const bonus =
+                                        picked.properties.armorBonus
+                                          ? ` (+${picked.properties.armorBonus} Defesa)`
+                                          : picked.properties.damageFormula
+                                            ? ` (${picked.properties.damageFormula})`
+                                            : '';
+                                      void updateFieldValue(field.id, {
+                                        text: `${picked.name}${bonus}`,
+                                      });
+                                      if (!picked.isEquipped) {
+                                        void handleToggleItemFlag(picked, { isEquipped: true });
+                                      }
+                                    }}
+                                    className="flex-1 px-2 py-1 rounded-lg border text-[11px]"
+                                    style={{
+                                      background: 'var(--bg-surface)',
+                                      borderColor: 'var(--border-subtle)',
+                                    }}
+                                  >
+                                    <option value="">
+                                      🎒 Puxar do Inventário ({creatureItems.length})...
+                                    </option>
+                                    {creatureItems.map((it) => (
+                                      <option key={it.id} value={it.id}>
+                                        {it.name}
+                                        {it.isEquipped ? ' [Equipado]' : ''}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenNewItemModal(creature.id)}
+                                    className="px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer shrink-0"
+                                    style={{
+                                      background: 'var(--bg-surface)',
+                                      borderColor: 'var(--border-subtle)',
+                                    }}
+                                  >
+                                    + Item
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           );
                         })()}
 
                         {field.fieldType === 'list' && (() => {
                           const items = 'items' in rawVal ? rawVal.items : [];
                           const draft = listDrafts[field.id] ?? '';
+                          const isLuggageSlot = field.config.itemSlotCategory === 'luggage';
 
                           return (
                             <div className="flex flex-col gap-2">
+                              {isLuggageSlot && creatureItems.length > 0 && (
+                                <div
+                                  className="rounded-lg border p-2 flex flex-col gap-1 text-[11px]"
+                                  style={{
+                                    background: 'var(--bg-inset)',
+                                    borderColor: 'var(--border-subtle)',
+                                  }}
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <strong style={{ color: 'var(--accent-amber)' }}>
+                                      🎒 Itens no Inventário ({creatureItems.length})
+                                    </strong>
+                                    <span className="font-mono-tabular">
+                                      {totalWeightKg.toFixed(1)} kg
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {creatureItems.map((ci) => (
+                                      <span
+                                        key={ci.id}
+                                        className="px-2 py-0.5 rounded border"
+                                        style={{
+                                          background: 'var(--bg-surface)',
+                                          borderColor: 'var(--border-subtle)',
+                                        }}
+                                      >
+                                        {ci.quantity > 1 ? `${ci.quantity}× ` : ''}
+                                        {ci.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
                               <div className="flex flex-wrap gap-1.5">
                                 {items.length === 0 ? (
-                                  <span style={{ color: 'var(--fg-muted)' }}>Nenhum item</span>
+                                  <span style={{ color: 'var(--fg-muted)' }}>
+                                    {isLuggageSlot ? 'Sem anotações extras de bagagem' : 'Nenhum item'}
+                                  </span>
                                 ) : (
                                   items.map((entry, idx) => (
                                     <span
@@ -1157,7 +1406,11 @@ export function CreatureSheetPanel({
                               {canEditCreature && (
                                 <div className="flex gap-1.5">
                                   <input
-                                    placeholder="Adicionar talento/habilidade..."
+                                    placeholder={
+                                      isLuggageSlot
+                                        ? 'Adicionar anotação de bagagem...'
+                                        : 'Adicionar talento/habilidade...'
+                                    }
                                     value={draft}
                                     onChange={(e) =>
                                       setListDrafts((p) => ({ ...p, [field.id]: e.target.value }))
@@ -1185,6 +1438,19 @@ export function CreatureSheetPanel({
                                   >
                                     +
                                   </button>
+                                  {isLuggageSlot && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenNewItemModal(creature.id)}
+                                      className="px-2.5 py-1.5 rounded-lg border font-semibold cursor-pointer"
+                                      style={{
+                                        background: 'var(--bg-surface)',
+                                        borderColor: 'var(--border-subtle)',
+                                      }}
+                                    >
+                                      + Item Real
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -2141,11 +2407,47 @@ export function CreatureSheetPanel({
             </label>
           </div>
 
+          {newFieldType === 'number' && (
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newFieldBoolWidget}
+                onChange={(e) => setNewFieldBoolWidget(e.target.checked)}
+              />
+              <span>Exibir como caixa booleana (Sim / Não)</span>
+            </label>
+          )}
+
+          {(newFieldType === 'text' || newFieldType === 'list') && (
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold">Vincular a Slot de Equipamento / Inventário (opcional)</span>
+              <select
+                value={newFieldItemSlot}
+                onChange={(e) =>
+                  setNewFieldItemSlot(
+                    e.target.value as '' | 'weapon' | 'armor' | 'shield' | 'luggage'
+                  )
+                }
+                className="px-3 py-2 rounded-xl border"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              >
+                <option value="">Sem vínculo de equipamento</option>
+                <option value="weapon">Slot de Arma</option>
+                <option value="armor">Slot de Armadura</option>
+                <option value="shield">Slot de Escudo</option>
+                <option value="luggage">Slot de Bagagem / Mochila</option>
+              </select>
+            </label>
+          )}
+
           {newFieldType === 'formula' && (
             <label className="flex flex-col gap-1">
               <span className="font-semibold">Expressão da Fórmula</span>
               <input
                 required
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={newFieldFormula}
                 onChange={(e) => setNewFieldFormula(e.target.value)}
                 className="px-3 py-2 rounded-xl border font-mono-tabular"
@@ -2153,6 +2455,45 @@ export function CreatureSheetPanel({
               />
             </label>
           )}
+
+          <fieldset
+            className="rounded-xl border p-2.5 flex flex-wrap gap-3"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <legend className="px-1 font-semibold">Papel no Motor (opcional)</legend>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newFieldIsHp}
+                onChange={(e) => setNewFieldIsHp(e.target.checked)}
+              />
+              <span>❤️ HP Token</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newFieldIsMov}
+                onChange={(e) => setNewFieldIsMov(e.target.checked)}
+              />
+              <span>🦶 Movimento</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newFieldIsInit}
+                onChange={(e) => setNewFieldIsInit(e.target.checked)}
+              />
+              <span>⚡ Iniciativa</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newFieldIsDef}
+                onChange={(e) => setNewFieldIsDef(e.target.checked)}
+              />
+              <span>🛡️ Defesa/CA</span>
+            </label>
+          </fieldset>
 
           {fieldError && <div style={{ color: 'var(--status-err)' }}>{fieldError}</div>}
           <button
@@ -2173,7 +2514,7 @@ export function CreatureSheetPanel({
       >
         <form onSubmit={(e) => void handleSaveTemplate(e)} className="flex flex-col gap-3 text-xs">
           <label className="flex flex-col gap-1">
-            <span className="font-semibold">Nome do Molde</span>
+            <span className="font-semibold">Nome do Sistema / Molde</span>
             <input
               required
               value={tplName}
@@ -2182,6 +2523,28 @@ export function CreatureSheetPanel({
               style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
             />
           </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold">Família / Universo</span>
+              <input
+                required
+                value={tplFamily}
+                onChange={(e) => setTplFamily(e.target.value)}
+                className="px-3 py-2 rounded-xl border"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold">Versão / Edição</span>
+              <input
+                required
+                value={tplVersion}
+                onChange={(e) => setTplVersion(e.target.value)}
+                className="px-3 py-2 rounded-xl border font-mono-tabular"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+          </div>
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Descrição</span>
             <textarea

@@ -7,8 +7,10 @@ import {
   type AmbientLightLevel,
   type CellVisionCode,
   type MacroRevealShape,
+  type MapRoomPoint,
   type MapWallKind,
   type OccupationMode,
+  type TerrainDifficultyLevel,
 } from '../etapa3-types.js';
 
 export function sizeCategoryToFootprint(category: CreatureSizeCategory): number {
@@ -119,10 +121,47 @@ export interface MinimalWall {
   blocksMovement: boolean;
   isDoor: boolean;
   isOpen: boolean;
+  movementPenaltyMeters?: number;
 }
 
 export function isOpenableWall(w: MinimalWall): boolean {
   return Boolean(w.isDoor) || w.wallKind === 'door' || w.wallKind === 'window';
+}
+
+export function defaultWallMovementPenaltyMeters(wallKind: MapWallKind): number {
+  if (wallKind === 'passable_wall') return 1.5;
+  if (wallKind === 'window') return 3.0;
+  return 0;
+}
+
+export function getWallTraversalPenaltyMeters(w: MinimalWall): number {
+  // Blocking walls/closed doors/closed windows are impassable, handled separately
+  if (w.blocksMovement && !(isOpenableWall(w) && w.isOpen)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  if (typeof w.movementPenaltyMeters === 'number' && Number.isFinite(w.movementPenaltyMeters)) {
+    return Math.max(0, w.movementPenaltyMeters);
+  }
+  if (w.wallKind === 'passable_wall') return 1.5;
+  if (w.wallKind === 'window' && w.isOpen) return 3.0;
+  return 0;
+}
+
+export function terrainLevelToMultiplier(
+  level?: TerrainDifficultyLevel | number | null,
+  customMultiplier?: number | null
+): number {
+  if (
+    typeof customMultiplier === 'number' &&
+    Number.isFinite(customMultiplier) &&
+    customMultiplier > 0
+  ) {
+    return Math.max(0.25, Math.min(10, customMultiplier));
+  }
+  if (level === -1) return 0.75; // Calçada / Estrada Pavimentada (favorece locomoção)
+  if (level === 1) return 2.0; // Terreno Difícil / Lama / Mato Denso
+  if (level === 2) return 3.0; // Terreno Muito Difícil / Lamaçal Fundo / Escombros
+  return 1.0; // Padrão (0)
 }
 
 export interface MinimalCellOverride {
@@ -130,6 +169,8 @@ export interface MinimalCellOverride {
   cellY: number;
   isBlocked: boolean;
   blocksLight: boolean;
+  movementCostLevel?: TerrainDifficultyLevel | number;
+  customCostMultiplier?: number | null;
   environmentStateId?: string | null;
 }
 
@@ -277,9 +318,83 @@ export function tokensCollide(
   return false;
 }
 
+interface DijkstraNode {
+  idx: number;
+  x: number;
+  y: number;
+  cost: number;
+}
+
+function pushMinHeap(heap: DijkstraNode[], node: DijkstraNode): void {
+  heap.push(node);
+  let i = heap.length - 1;
+  while (i > 0) {
+    const p = (i - 1) >> 1;
+    if (heap[p]!.cost <= heap[i]!.cost) break;
+    const tmp = heap[p]!;
+    heap[p] = heap[i]!;
+    heap[i] = tmp;
+    i = p;
+  }
+}
+
+function popMinHeap(heap: DijkstraNode[]): DijkstraNode | undefined {
+  if (heap.length === 0) return undefined;
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    heap[0] = last;
+    let i = 0;
+    const n = heap.length;
+    while (true) {
+      let smallest = i;
+      const l = (i << 1) + 1;
+      const r = l + 1;
+      if (l < n && heap[l]!.cost < heap[smallest]!.cost) smallest = l;
+      if (r < n && heap[r]!.cost < heap[smallest]!.cost) smallest = r;
+      if (smallest === i) break;
+      const tmp = heap[i]!;
+      heap[i] = heap[smallest]!;
+      heap[smallest] = tmp;
+      i = smallest;
+    }
+  }
+  return top;
+}
+
+function computeStepEdgePenaltyMeters(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  footprintSpan: number,
+  traversablePenaltyWalls: Array<{ wall: MinimalWall; penalty: number }>
+): number {
+  if (traversablePenaltyWalls.length === 0) return 0;
+  let maxPenalty = 0;
+  for (let dy = 0; dy < footprintSpan; dy++) {
+    for (let dx = 0; dx < footprintSpan; dx++) {
+      const sx = fromX + dx + 0.5;
+      const sy = fromY + dy + 0.5;
+      const tx = toX + dx + 0.5;
+      const ty = toY + dy + 0.5;
+      for (const item of traversablePenaltyWalls) {
+        if (item.penalty <= maxPenalty) continue;
+        if (segmentsIntersect(sx, sy, tx, ty, item.wall.x1, item.wall.y1, item.wall.x2, item.wall.y2)) {
+          maxPenalty = item.penalty;
+        }
+      }
+    }
+  }
+  return maxPenalty;
+}
+
 /**
  * Computes all reachable top-left grid cells `(cellX, cellY)` within `maxMovementMeters`
- * using 8-directional BFS respecting blocked castle cells, closed walls/doors, and occupation mode.
+ * using 8-directional Weighted Dijkstra respecting blocked cells, closed walls/doors,
+ * cell terrain locomotion multipliers (-1 sidewalk 0.75x, 0 normal 1x, +1 mud 2x, +2 bog 3x),
+ * traversable obstacle penalties (passable fence +1.5m, open window +3.0m, open door +0m),
+ * and occupation mode.
  */
 export function computeReachableCells(params: {
   gridCols: number;
@@ -304,29 +419,47 @@ export function computeReachableCells(params: {
     otherTokens,
   } = params;
 
+  const safeMetersPerCell = Math.max(0.1, metersPerCell);
   const span = token.sizeFootprint < 1 ? 1 : Math.max(1, Math.round(token.sizeFootprint));
   const startX = token.sizeFootprint < 1 ? Math.floor(token.xCell) : Math.round(token.xCell);
   const startY = token.sizeFootprint < 1 ? Math.floor(token.yCell) : Math.round(token.yCell);
-  const maxSteps = Math.max(0, Math.floor((maxMovementMeters + 1e-6) / Math.max(0.1, metersPerCell)));
-
-  const blockedCellSet = new Set<number>();
-  for (const ov of cellOverrides) {
-    if (ov.isBlocked) {
-      blockedCellSet.add(ov.cellY * gridCols + ov.cellX);
-    }
-  }
-
-  const closedMoveWalls = walls.filter((w) => w.blocksMovement && !(isOpenableWall(w) && w.isOpen));
-  const distSteps = new Int32Array(gridCols * gridRows).fill(-1);
 
   if (startX < 0 || startX >= gridCols || startY < 0 || startY >= gridRows) {
     return [];
   }
 
+  const totalCells = gridCols * gridRows;
+  const blockedCellSet = new Set<number>();
+  const cellMultGrid = new Float64Array(totalCells).fill(1.0);
+
+  for (const ov of cellOverrides) {
+    if (ov.cellX < 0 || ov.cellX >= gridCols || ov.cellY < 0 || ov.cellY >= gridRows) continue;
+    const idx = ov.cellY * gridCols + ov.cellX;
+    if (ov.isBlocked) {
+      blockedCellSet.add(idx);
+    }
+    cellMultGrid[idx] = terrainLevelToMultiplier(ov.movementCostLevel, ov.customCostMultiplier);
+  }
+
+  const closedMoveWalls: MinimalWall[] = [];
+  const traversablePenaltyWalls: Array<{ wall: MinimalWall; penalty: number }> = [];
+  for (const w of walls) {
+    if (w.blocksMovement && !(isOpenableWall(w) && w.isOpen)) {
+      closedMoveWalls.push(w);
+    } else {
+      const pen = getWallTraversalPenaltyMeters(w);
+      if (pen > 0 && Number.isFinite(pen)) {
+        traversablePenaltyWalls.push({ wall: w, penalty: pen });
+      }
+    }
+  }
+
+  const distMeters = new Float64Array(totalCells).fill(Number.POSITIVE_INFINITY);
   const startIdx = startY * gridCols + startX;
-  distSteps[startIdx] = 0;
-  const queue: Array<{ x: number; y: number; steps: number }> = [{ x: startX, y: startY, steps: 0 }];
-  let head = 0;
+  distMeters[startIdx] = 0;
+
+  const heap: DijkstraNode[] = [];
+  pushMinHeap(heap, { idx: startIdx, x: startX, y: startY, cost: 0 });
 
   const dirs = [
     [1, 0],
@@ -339,17 +472,15 @@ export function computeReachableCells(params: {
     [-1, -1],
   ] as const;
 
-  while (head < queue.length) {
-    const cur = queue[head++]!;
-    if (cur.steps >= maxSteps) continue;
+  while (heap.length > 0) {
+    const cur = popMinHeap(heap)!;
+    if (cur.cost > distMeters[cur.idx]! + 1e-9) continue;
+    if (cur.cost >= maxMovementMeters + 1e-6) continue;
 
     for (const [dx, dy] of dirs) {
       const nx = cur.x + dx;
       const ny = cur.y + dy;
       if (nx < 0 || nx >= gridCols || ny < 0 || ny >= gridRows) continue;
-
-      const nIdx = ny * gridCols + nx;
-      if (distSteps[nIdx] !== -1) continue;
 
       if (
         isStepBlockedByWallsOrCells(
@@ -381,20 +512,45 @@ export function computeReachableCells(params: {
         continue;
       }
 
-      distSteps[nIdx] = cur.steps + 1;
-      queue.push({ x: nx, y: ny, steps: cur.steps + 1 });
+      let stepTerrainMult = 1.0;
+      for (let fy = 0; fy < span; fy++) {
+        for (let fx = 0; fx < span; fx++) {
+          const m = cellMultGrid[(ny + fy) * gridCols + (nx + fx)] ?? 1.0;
+          if (fy === 0 && fx === 0) stepTerrainMult = m;
+          else if (m > stepTerrainMult) stepTerrainMult = m;
+        }
+      }
+
+      const edgePenalty = computeStepEdgePenaltyMeters(
+        cur.x,
+        cur.y,
+        nx,
+        ny,
+        span,
+        traversablePenaltyWalls
+      );
+
+      const stepCost = safeMetersPerCell * stepTerrainMult + edgePenalty;
+      const nextCost = cur.cost + stepCost;
+      if (nextCost > maxMovementMeters + 1e-6) continue;
+
+      const nIdx = ny * gridCols + nx;
+      if (nextCost + 1e-7 < distMeters[nIdx]!) {
+        distMeters[nIdx] = nextCost;
+        pushMinHeap(heap, { idx: nIdx, x: nx, y: ny, cost: nextCost });
+      }
     }
   }
 
   const reachable: Array<{ cellX: number; cellY: number; distanceMeters: number }> = [];
   for (let y = 0; y < gridRows; y++) {
     for (let x = 0; x < gridCols; x++) {
-      const s = distSteps[y * gridCols + x]!;
-      if (s >= 0) {
+      const d = distMeters[y * gridCols + x]!;
+      if (Number.isFinite(d)) {
         reachable.push({
           cellX: x,
           cellY: y,
-          distanceMeters: Number((s * metersPerCell).toFixed(2)),
+          distanceMeters: Number(d.toFixed(2)),
         });
       }
     }
@@ -529,7 +685,7 @@ export function validateTacticalMove(params: {
   // Non-override move: must follow a valid unobstructed path (respecting closed walls & range)
   const effectiveBudget = enforceMovementRange
     ? maxMovementMeters
-    : Math.max(gridCols, gridRows) * metersPerCell * 2;
+    : Math.max(gridCols, gridRows) * metersPerCell * 8;
 
   const reachable = computeReachableCells({
     gridCols,
@@ -887,7 +1043,7 @@ export function carveOpeningInCollinearWalls<T extends MinimalWall & { id: strin
   y1: number,
   x2: number,
   y2: number,
-  collinearToleranceCells = 0.16
+  collinearToleranceCells = 0.24
 ): CarveOpeningResult<T> {
   let openingX1 = x1;
   let openingY1 = y1;
@@ -963,4 +1119,60 @@ export function carveOpeningInCollinearWalls<T extends MinimalWall & { id: strin
     deletedWallIds,
     replacementSegments,
   };
+}
+
+export function polygonAbsArea(points: MapRoomPoint[]): number {
+  if (points.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) * 0.5;
+}
+
+export function isPointInPolygon(
+  px: number,
+  py: number,
+  polygon: MapRoomPoint[]
+): boolean {
+  if (polygon.length < 3) return false;
+
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i]!;
+    const b = polygon[j]!;
+    if (pointOnSegment(px, py, a.x, a.y, b.x, b.y, 1e-4)) {
+      return true;
+    }
+  }
+
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i]!.x;
+    const yi = polygon[i]!.y;
+    const xj = polygon[j]!.x;
+    const yj = polygon[j]!.y;
+
+    const intersect =
+      yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function resolvePointRoom<
+  T extends { id: string; name: string; color: string; polygonPoints: MapRoomPoint[] }
+>(px: number, py: number, rooms: T[]): T | null {
+  let best: T | null = null;
+  let bestArea = Number.POSITIVE_INFINITY;
+  for (const r of rooms) {
+    if (!isPointInPolygon(px, py, r.polygonPoints)) continue;
+    const area = polygonAbsArea(r.polygonPoints);
+    if (area < bestArea) {
+      bestArea = area;
+      best = r;
+    }
+  }
+  return best;
 }

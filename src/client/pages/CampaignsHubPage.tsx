@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Compass, Crown, Plus, Shield, Sparkles, Users, X } from 'lucide-react';
-import type { CampaignInvite, CampaignSummary } from '@shared/etapa1-types.ts';
+import type { CampaignInvite, CampaignSummary, RuleTemplateSummary } from '@shared/etapa1-types.ts';
 import { AppShell } from '../components/AppShell.tsx';
 import { LightDismissDialog } from '../components/LightDismissDialog.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -20,6 +20,7 @@ export function CampaignsHubPage() {
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [invites, setInvites] = useState<CampaignInvite[]>([]);
   const [directory, setDirectory] = useState<DirectoryUser[]>([]);
+  const [templates, setTemplates] = useState<RuleTemplateSummary[]>([]);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
@@ -54,8 +55,12 @@ export function CampaignsHubPage() {
   async function openCreateModal() {
     setErrMsg(null);
     setCreateOpen(true);
-    const list = await apiFetch<DirectoryUser[]>('/api/users/directory');
+    const [list, tpls] = await Promise.all([
+      apiFetch<DirectoryUser[]>('/api/users/directory'),
+      apiFetch<RuleTemplateSummary[]>('/api/templates').catch(() => [] as RuleTemplateSummary[]),
+    ]);
     setDirectory(list.filter((u) => u.id !== user?.id));
+    setTemplates(tpls);
   }
 
   async function handleCreateCampaign(e: React.FormEvent) {
@@ -309,14 +314,20 @@ export function CampaignsHubPage() {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="font-semibold">Sistema de Referência</span>
+              <span className="font-semibold">Sistema / Universo de Referência</span>
               <input
                 required
+                list="campaign-system-presets"
                 value={systemName}
                 onChange={(e) => setSystemName(e.target.value)}
                 className="px-3 py-2.5 rounded-xl border"
                 style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
               />
+              <datalist id="campaign-system-presets">
+                {templates.map((t) => (
+                  <option key={t.id} value={`${t.name} (${t.versionLabel})`} />
+                ))}
+              </datalist>
             </label>
           </div>
 

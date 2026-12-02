@@ -158,6 +158,8 @@ export interface SheetFieldConfig {
   max?: number;
   barColor?: string;
   helperText?: string;
+  widget?: 'boolean';
+  itemSlotCategory?: 'weapon' | 'armor' | 'shield' | 'luggage' | 'general';
 }
 
 export interface TemplateFieldDef {
@@ -172,6 +174,8 @@ export interface TemplateFieldDef {
   config: SheetFieldConfig;
   isMovementStat: boolean;
   isHpStat: boolean;
+  isInitiativeStat?: boolean;
+  isDefenseStat?: boolean;
   displayOrder: number;
 }
 
@@ -179,6 +183,8 @@ export interface RuleTemplateSummary {
   id: string;
   campaignId: string | null;
   name: string;
+  systemFamily: string;
+  versionLabel: string;
   description: string;
   isSystemPreset: boolean;
   fieldsCount: number;
@@ -212,6 +218,8 @@ export interface AdventureSheetField {
   config: SheetFieldConfig;
   isMovementStat: boolean;
   isHpStat: boolean;
+  isInitiativeStat?: boolean;
+  isDefenseStat?: boolean;
   visibilityScope: 'gm_only' | 'public';
   displayOrder: number;
 }
@@ -351,6 +359,56 @@ export interface ItemHistoryRecord {
   createdAt: string;
 }
 
+export type VehicleKind =
+  | 'wagon'
+  | 'carriage'
+  | 'boat'
+  | 'ship'
+  | 'train'
+  | 'siege_other';
+
+export type VehiclePropulsionType =
+  | 'draft'
+  | 'sail_row'
+  | 'steam_engine'
+  | 'mechanical_magic';
+
+export type VehicleMemberRole = 'puller' | 'driver' | 'passenger';
+
+export interface VehicleMemberRecord {
+  id: string;
+  vehicleId: string;
+  creatureId: string;
+  creatureName: string;
+  creatureKind: CreatureKind;
+  memberRole: VehicleMemberRole;
+}
+
+export interface VehicleRecord {
+  id: string;
+  adventureId: string;
+  name: string;
+  vehicleKind: VehicleKind;
+  description: string;
+  imageUrl: string | null;
+  propulsionType: VehiclePropulsionType;
+  baseMovementMeters: number;
+  effectiveMovementMeters: number;
+  minPullers: number;
+  hullHpCurrent: number;
+  hullHpMax: number;
+  armorClass: number;
+  maxPassengers: number;
+  maxCargoKg: number;
+  currentCargoKg: number;
+  sizeCategory: 'medium' | 'large' | 'huge' | 'gargantuan';
+  cargoPinId: string | null;
+  helmUserId: string | null;
+  visibilityScope: VisibilityScope;
+  members: VehicleMemberRecord[];
+  createdAt: string;
+}
+
 export interface AdventureWorkspacePayload {
   adventure: AdventureSummary;
   campaign: {
@@ -365,4 +423,5 @@ export interface AdventureWorkspacePayload {
   links: CreatureLink[];
   lootContainers: LootPinContainer[];
   items: ItemRecord[];
+  vehicles?: VehicleRecord[];
 }

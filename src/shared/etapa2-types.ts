@@ -15,14 +15,37 @@ export interface StatModifierRule {
 
 export type ActionModifiersMap = Partial<Record<ActionCategory, number>>;
 
+export interface BundledEffectRule {
+  id: string;
+  name: string;
+  effectCategory: 'weather' | 'terrain' | 'buff' | 'debuff' | 'condition';
+  customCategoryLabel?: string | null;
+  description: string;
+  /** 0 = applied immediately when climate/environment activates; > 0 = applied after N seconds of clock exposure! */
+  triggerAfterSeconds: number;
+  statModifiers: StatModifierRule[];
+  actionModifiers: ActionModifiersMap;
+}
+
+export interface CustomCategoryRecord {
+  id: string;
+  adventureId: string | null;
+  domain: 'environment' | 'preset' | 'class';
+  name: string;
+  color: string;
+  description: string;
+}
+
 export interface ModifierPresetRecord {
   id: string;
   adventureId: string | null;
   name: string;
   category: 'weather' | 'terrain' | 'buff' | 'debuff' | 'status';
+  customCategoryLabel: string | null;
   description: string;
   defaultStatModifiers: StatModifierRule[];
   defaultActionModifiers: ActionModifiersMap;
+  bundledEffects: BundledEffectRule[];
   isSystemPreset: boolean;
 }
 
@@ -33,9 +56,12 @@ export interface EnvironmentStateRecord {
   presetId: string | null;
   name: string;
   category: 'weather' | 'terrain' | 'ambient';
+  customCategoryLabel: string | null;
   description: string;
   defaultStatModifiers: StatModifierRule[];
   defaultActionModifiers: ActionModifiersMap;
+  bundledEffects: BundledEffectRule[];
+  activatedAtTick: number;
   isMandatory: boolean;
   isActive: boolean;
   visibilityScope: VisibilityScope;
@@ -48,10 +74,12 @@ export interface ActiveEffectRecord {
   name: string;
   description: string;
   category: 'weather' | 'terrain' | 'buff' | 'debuff' | 'condition' | 'light' | 'control';
+  customCategoryLabel?: string | null;
   targetType: 'creature' | 'creature_link' | 'map_light' | 'item';
   targetId: string;
   targetName: string | null;
   sourceEnvironmentId: string | null;
+  sourceRuleId?: string | null;
   presetId: string | null;
   statModifiers: StatModifierRule[];
   actionModifiers: ActionModifiersMap;
@@ -231,6 +259,14 @@ export interface ClockAdvancePreviewPayload {
     willCompleteNow: boolean;
     pendingOutcomeText: string | null;
   }>;
+  triggeredExposureEffects?: Array<{
+    environmentId: string;
+    environmentName: string;
+    effectRuleId: string;
+    effectName: string;
+    exposedHoursLabel: string;
+    affectedCount: number;
+  }>;
 }
 
 export interface TurnSummaryRecord {
@@ -305,6 +341,7 @@ export interface Stage2SupplementPayload {
   systemLogs: SessionLogRecord[];
   muralPosts: MuralPostRecord[];
   modifierPresets: ModifierPresetRecord[];
+  customCategories?: CustomCategoryRecord[];
   environmentStates: EnvironmentStateRecord[];
   activeEffects: ActiveEffectRecord[];
   turnLocks: TurnLockViewRecord[];

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Caravan,
   Compass,
   DoorClosed,
   DoorOpen,
@@ -11,9 +12,11 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Footprints,
   Gamepad2,
   Grid,
   GripHorizontal,
+  Home,
   Layers,
   Link2,
   Lock,
@@ -42,29 +45,37 @@ import {
 } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
 import {
+  carveOpeningInCollinearWalls,
   computeReachableCells,
   computeVisibilityGrid,
+  defaultWallMovementPenaltyMeters,
   isMacroPointRevealed,
   isTokenCurrentlyVisible,
   sizeCategoryToFootprint,
+  terrainLevelToMultiplier,
   type MinimalCellOverride,
   type MinimalTokenPlacement,
   type MinimalWall,
   type VisibilityLightInput,
   type VisibilityObserverInput,
 } from '@shared/engine/tactical-map.ts';
-import type { AdventureWorkspacePayload } from '@shared/etapa1-types.ts';
+import type { AdventureWorkspacePayload, VehicleKind } from '@shared/etapa1-types.ts';
 import type { Stage2SupplementPayload } from '@shared/etapa2-types.ts';
-import type {
-  AmbientLightLevel,
-  MapPinType,
-  MapPinViewRecord,
-  MapRecord,
-  MapTokenRecord,
-  MapType,
-  MapWallKind,
-  MapWallRecord,
-  Stage3SupplementPayload,
+import {
+  VISION_EXPLORED,
+  type AmbientLightLevel,
+  type MapPinType,
+  type MapPinViewRecord,
+  type MapRecord,
+  type MapRoomPoint,
+  type MapRoomRecord,
+  type MapTokenRecord,
+  type MapType,
+  type MapVehicleTokenRecord,
+  type MapWallKind,
+  type MapWallRecord,
+  type Stage3SupplementPayload,
+  type TerrainDifficultyLevel,
 } from '@shared/etapa3-types.ts';
 import type {
   MapPingBroadcastPayload,
@@ -85,8 +96,10 @@ type GmMapTool =
   | 'select'
   | 'calibrate'
   | 'paint_block'
+  | 'paint_terrain'
   | 'paint_env'
   | 'erase_cell'
+  | 'define_room'
   | 'draw_wall'
   | 'draw_passable_wall'
   | 'draw_door'
@@ -94,6 +107,24 @@ type GmMapTool =
   | 'add_light'
   | 'macro_reveal'
   | 'add_pin';
+
+function vehicleKindBadge(kind: VehicleKind): string {
+  switch (kind) {
+    case 'wagon':
+      return '🪵 Carroça';
+    case 'carriage':
+      return '🚋 Carruagem';
+    case 'boat':
+      return '⛵ Barco';
+    case 'ship':
+      return '🚢 Navio';
+    case 'train':
+      return '🚂 Trem';
+    case 'siege_other':
+    default:
+      return '🛞 Veículo';
+  }
+}
 
 type EdgeBuildShapeMode = 'chain' | 'single' | 'rect';
 type EdgeAngleLockStep = 0 | 90 | 45 | 30 | 15;
@@ -319,10 +350,16 @@ export function MapWorkspacePanel({
   const calDragOffsetRef = useRef({ x: 0, y: 0 });
   const [calDragging, setCalDragging] = useState(false);
 
-  // Selected Token, Brush Stroke, Wall Drawing, Macro Reveal, Status Live Region
+  // Selected Token / Map Vehicle, Brush Stroke, Wall Drawing, Rooms, Macro Reveal
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [selectedMapVehicleId, setSelectedMapVehicleId] = useState<string | null>(null);
   const [draggingToken, setDraggingToken] = useState<{
     tokenId: string;
+    previewX: number;
+    previewY: number;
+  } | null>(null);
+  const [draggingVehicle, setDraggingVehicle] = useState<{
+    mapVehicleId: string;
     previewX: number;
     previewY: number;
   } | null>(null);
@@ -330,6 +367,8 @@ export function MapWorkspacePanel({
   const [brushEnvId, setBrushEnvId] = useState<string>(
     stage2.environmentStates[0]?.id ?? ''
   );
+  const [terrainBrushLevel, setTerrainBrushLevel] = useState<TerrainDifficultyLevel>(1);
+  const [terrainCustomMult, setTerrainCustomMult] = useState<string>('');
   const [paintedCellsDraft, setPaintedCellsDraft] = useState<
     Array<{ cellX: number; cellY: number }>
   >([]);
@@ -347,7 +386,19 @@ export function MapWorkspacePanel({
   const [edgeAngleStep, setEdgeAngleStep] = useState<EdgeAngleLockStep>(0);
   const [edgeSnapEdges, setEdgeSnapEdges] = useState<boolean>(true);
   const [edgeGridSnap, setEdgeGridSnap] = useState<EdgeGridSnapMode>('pixel');
+  const [wallMovePenaltyMeters, setWallMovePenaltyMeters] = useState<number>(1.5);
+  const [rectAutoRoomName, setRectAutoRoomName] = useState<string>('');
   const [undoWallBatches, setUndoWallBatches] = useState<string[][]>([]);
+
+  // Room Area Builder (`define_room` — 2-click rectangle or multi-vertex polygon)
+  const [roomShapeMode, setRoomShapeMode] = useState<'rect' | 'polygon'>('rect');
+  const [roomDraftPoints, setRoomDraftPoints] = useState<MapRoomPoint[]>([]);
+  const [newRoomModalPoints, setNewRoomModalPoints] = useState<MapRoomPoint[] | null>(null);
+  const [roomName, setRoomName] = useState('');
+  const [roomDesc, setRoomDesc] = useState('');
+  const [roomColor, setRoomColor] = useState('#d97706');
+  const [roomScope, setRoomScope] = useState<'public' | 'gm_only'>('public');
+  const [roomEnvId, setRoomEnvId] = useState('');
 
   // Stage 4 Real-Time Map Pings & Teammate Token Drag Previews
   const [isPingMode, setIsPingMode] = useState(false);
@@ -363,6 +414,7 @@ export function MapWorkspacePanel({
 
   const [placeCreatureId, setPlaceCreatureId] = useState<string>('');
   const [placingCreatureId, setPlacingCreatureId] = useState<string | null>(null);
+  const [placingVehicleId, setPlacingVehicleId] = useState<string | null>(null);
   const [placementPreviewCell, setPlacementPreviewCell] = useState<{
     xCell: number;
     yCell: number;
@@ -757,7 +809,9 @@ export function MapWorkspacePanel({
 
   const mapCellOverrides = currentMap ? (stage3.cellOverridesByMap[currentMap.id] ?? []) : [];
   const mapWalls = currentMap ? (stage3.wallsByMap[currentMap.id] ?? []) : [];
+  const mapRooms = currentMap ? (stage3.roomsByMap?.[currentMap.id] ?? []) : [];
   const rawMapTokens = currentMap ? (stage3.tokensByMap[currentMap.id] ?? []) : [];
+  const rawMapVehicles = currentMap ? (stage3.vehiclesByMap?.[currentMap.id] ?? []) : [];
   const mapLights = currentMap ? (stage3.lightsByMap[currentMap.id] ?? []) : [];
 
   const effectiveViewerUserId =
@@ -771,6 +825,11 @@ export function MapWorkspacePanel({
   const selectedToken = useMemo(
     () => rawMapTokens.find((t) => t.id === selectedTokenId) ?? null,
     [rawMapTokens, selectedTokenId]
+  );
+
+  const selectedMapVehicle = useMemo(
+    () => rawMapVehicles.find((v) => v.id === selectedMapVehicleId) ?? null,
+    [rawMapVehicles, selectedMapVehicleId]
   );
 
   // Compute 3-State Vision + Selected Token Movement Reachability
@@ -844,7 +903,32 @@ export function MapWorkspacePanel({
               mountedOnTokenId: t.mountedOnTokenId,
             })),
         }
-      : null;
+      : selectedMapVehicle
+        ? {
+            token: {
+              id: `__veh_${selectedMapVehicle.id}`,
+              xCell: selectedMapVehicle.xCell,
+              yCell: selectedMapVehicle.yCell,
+              sizeFootprint: selectedMapVehicle.sizeFootprint,
+              mountedOnTokenId: null,
+            } satisfies MinimalTokenPlacement,
+            maxMovementMeters: selectedMapVehicle.effectiveMovementMeters,
+            otherTokens: rawMapTokens
+              .filter(
+                (t) =>
+                  !selectedMapVehicle.pullerCreatureIds.includes(t.creatureId) &&
+                  !selectedMapVehicle.passengerCreatureIds.includes(t.creatureId) &&
+                  (!t.isHidden || isGm)
+              )
+              .map((t) => ({
+                id: t.id,
+                xCell: t.xCell,
+                yCell: t.yCell,
+                sizeFootprint: t.sizeFootprint,
+                mountedOnTokenId: t.mountedOnTokenId,
+              })),
+          }
+        : null;
 
     const runSync = () => {
       if (effectiveViewerUserId) {
@@ -922,6 +1006,7 @@ export function MapWorkspacePanel({
     mapCellOverrides,
     mapWalls,
     selectedToken,
+    selectedMapVehicle,
     stage3.exploredCellsByMapAndUser,
     isGm,
   ]);
@@ -944,6 +1029,23 @@ export function MapWorkspacePanel({
     effectiveViewerUserId,
     visionStates,
     rawMapTokens,
+    effectiveGridCols,
+    effectiveGridRows,
+  ]);
+
+  const displayedMapVehicles = useMemo(() => {
+    if (!currentMap || currentMap.mapType !== 'tactical') return [];
+    if (!effectiveViewerUserId || !visionStates) return rawMapVehicles;
+    return rawMapVehicles.filter((mv) => {
+      if (mv.isHidden) return false;
+      if (mv.helmUserId === effectiveViewerUserId) return true;
+      return isTokenCurrentlyVisible(mv, visionStates, effectiveGridCols, effectiveGridRows);
+    });
+  }, [
+    currentMap,
+    effectiveViewerUserId,
+    visionStates,
+    rawMapVehicles,
     effectiveGridCols,
     effectiveGridRows,
   ]);
@@ -1501,6 +1603,29 @@ export function MapWorkspacePanel({
     }
   }
 
+  async function commitVehicleMove(
+    mv: MapVehicleTokenRecord,
+    xCell: number,
+    yCell: number,
+    altPressed = false
+  ) {
+    setMoveError(null);
+    try {
+      await apiFetch(`/api/map-vehicles/${mv.id}/move`, {
+        method: 'PATCH',
+        json: {
+          xCell,
+          yCell,
+          gmOverride: isGm && (gmMoveOverride || altPressed),
+        },
+      });
+      setSrStatusMessage(`${mv.vehicleName} movido no mapa.`);
+      await onRefresh();
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : 'Movimento de veículo bloqueado.');
+    }
+  }
+
   function findWallsNearGridPoint(rawCellX: number, rawCellY: number): string[] {
     // 14 screen-pixel hit tolerance converted into grid units so thin walls are easy to erase at any zoom
     const tolCells = Math.max(0.28, 14 / Math.max(12, effectiveSizePx * zoom));
@@ -1522,9 +1647,11 @@ export function MapWorkspacePanel({
     const mode =
       gmTool === 'paint_block'
         ? 'block'
-        : gmTool === 'paint_env'
-          ? 'environment'
-          : 'clear';
+        : gmTool === 'paint_terrain'
+          ? 'terrain'
+          : gmTool === 'paint_env'
+            ? 'environment'
+            : 'clear';
 
     const ops: Array<Promise<unknown>> = [];
 
@@ -1536,6 +1663,11 @@ export function MapWorkspacePanel({
         })
       );
     }
+
+    const parsedCustomMult =
+      terrainCustomMult.trim() !== '' && Number.isFinite(Number(terrainCustomMult))
+        ? Math.max(0.25, Math.min(10, Number(terrainCustomMult)))
+        : null;
 
     // In clear mode, only send cells that actually have an override (or all cells in paint modes)
     const cellsToSubmit =
@@ -1553,6 +1685,8 @@ export function MapWorkspacePanel({
             cells: cellsToSubmit,
             mode,
             blocksLight: true,
+            movementCostLevel: mode === 'terrain' ? terrainBrushLevel : undefined,
+            customCostMultiplier: mode === 'terrain' ? parsedCustomMult : undefined,
             environmentStateId: mode === 'environment' ? (brushEnvId || null) : null,
           },
         })
@@ -1587,7 +1721,11 @@ export function MapWorkspacePanel({
     if (e.button !== 0) return;
 
     // REAL-TIME MAP PING BEACON (Click in Ping Mode OR Shift+Click in Play Mode!)
-    if (socket && (isPingMode || (!isEditMode && e.shiftKey && !placingCreatureId))) {
+    if (
+      socket &&
+      (isPingMode ||
+        (!isEditMode && e.shiftKey && !placingCreatureId && !placingVehicleId))
+    ) {
       socket.emit('map:ping', {
         adventureId,
         mapId: currentMap.id,
@@ -1597,6 +1735,45 @@ export function MapWorkspacePanel({
       });
       setSrStatusMessage('Sinalizador enviado no mapa.');
       return;
+    }
+
+    // INTERACTIVE VEHICLE PLACEMENT CLICK ON GRID!
+    if (placingVehicleId && currentMap.mapType === 'tactical') {
+      const veh = (workspace.vehicles ?? []).find((v) => v.id === placingVehicleId);
+      if (veh) {
+        const span = veh.sizeCategory === 'medium' ? 1 : veh.sizeCategory === 'huge' || veh.sizeCategory === 'gargantuan' ? 3 : 2;
+        if (
+          pt.cellX >= 0 &&
+          pt.cellX <= effectiveGridCols - span &&
+          pt.cellY >= 0 &&
+          pt.cellY <= effectiveGridRows - span
+        ) {
+          setMoveError(null);
+          void apiFetch<{ id: string }>(`/api/maps/${currentMap.id}/vehicles`, {
+            method: 'POST',
+            json: {
+              vehicleId: placingVehicleId,
+              xCell: pt.cellX,
+              yCell: pt.cellY,
+              sizeFootprint: span,
+            },
+          })
+            .then((res) => {
+              setPlacingVehicleId(null);
+              setPlacementPreviewCell(null);
+              setSelectedTokenId(null);
+              setSelectedMapVehicleId(res.id);
+              setSrStatusMessage(`${veh.name} posicionado em (${pt.cellX}, ${pt.cellY}).`);
+              return onRefresh();
+            })
+            .catch((err: unknown) => {
+              setMoveError(
+                err instanceof Error ? err.message : 'Não foi possível posicionar o veículo.'
+              );
+            });
+          return;
+        }
+      }
     }
 
     // INTERACTIVE TOKEN PLACEMENT / REPOSITIONING CLICK ON GRID!
@@ -1626,6 +1803,7 @@ export function MapWorkspacePanel({
             .then((res) => {
               setPlacingCreatureId(null);
               setPlacementPreviewCell(null);
+              setSelectedMapVehicleId(null);
               setSelectedTokenId(res.id);
               setSrStatusMessage(`${placingCreature.name} posicionado em (${rawX}, ${rawY}).`);
               return onRefresh();
@@ -1644,7 +1822,10 @@ export function MapWorkspacePanel({
     if (isEditMode) {
       if (
         currentMap.mapType === 'tactical' &&
-        (gmTool === 'paint_block' || gmTool === 'paint_env' || gmTool === 'erase_cell')
+        (gmTool === 'paint_block' ||
+          gmTool === 'paint_terrain' ||
+          gmTool === 'paint_env' ||
+          gmTool === 'erase_cell')
       ) {
         const hitWalls =
           gmTool === 'erase_cell' ? findWallsNearGridPoint(pt.rawCellX, pt.rawCellY) : [];
@@ -1663,12 +1844,61 @@ export function MapWorkspacePanel({
         return;
       }
 
+      if (currentMap.mapType === 'tactical' && gmTool === 'define_room') {
+        const anchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
+        if (!anchor) return;
+        const clickPt: MapRoomPoint = {
+          x: Number(anchor.exactCellX.toFixed(4)),
+          y: Number(anchor.exactCellY.toFixed(4)),
+        };
+
+        if (roomShapeMode === 'rect') {
+          if (roomDraftPoints.length === 0) {
+            setRoomDraftPoints([clickPt]);
+          } else {
+            const p1 = roomDraftPoints[0]!;
+            const minX = Math.min(p1.x, clickPt.x);
+            const maxX = Math.max(p1.x, clickPt.x);
+            const minY = Math.min(p1.y, clickPt.y);
+            const maxY = Math.max(p1.y, clickPt.y);
+            setRoomDraftPoints([]);
+            if (maxX - minX >= 0.4 && maxY - minY >= 0.4) {
+              setNewRoomModalPoints([
+                { x: minX, y: minY },
+                { x: maxX, y: minY },
+                { x: maxX, y: maxY },
+                { x: minX, y: maxY },
+              ]);
+              setRoomName('');
+              setRoomDesc('');
+            }
+          }
+        } else {
+          if (roomDraftPoints.length >= 3) {
+            const first = roomDraftPoints[0]!;
+            if (Math.hypot(clickPt.x - first.x, clickPt.y - first.y) <= 0.45) {
+              setNewRoomModalPoints([...roomDraftPoints]);
+              setRoomDraftPoints([]);
+              setRoomName('');
+              setRoomDesc('');
+              return;
+            }
+          }
+          setRoomDraftPoints((prev) => [...prev, clickPt]);
+        }
+        return;
+      }
+
       if (currentMap.mapType === 'tactical' && isSegmentDrawTool(gmTool)) {
         const anchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
         if (!anchor) return;
         const isWallOrFence = gmTool === 'draw_wall' || gmTool === 'draw_passable_wall';
         const effectiveShapeMode: EdgeBuildShapeMode = isWallOrFence ? edgeBuildMode : 'single';
         const wallKind = toolToWallKind(gmTool);
+        const customPenalty =
+          wallKind === 'passable_wall' || wallKind === 'window'
+            ? wallMovePenaltyMeters
+            : 0;
 
         if (!wallAnchor) {
           setWallAnchor(anchor);
@@ -1684,22 +1914,44 @@ export function MapWorkspacePanel({
               const y1 = wallAnchor.exactCellY;
               const x2 = anchor.exactCellX;
               const y2 = anchor.exactCellY;
+              const autoRoomTitle = rectAutoRoomName.trim();
               void apiFetch<{ ok: boolean; wallIds: string[] }>(
                 `/api/maps/${currentMap.id}/walls/batch`,
                 {
                   method: 'POST',
                   json: {
                     segments: [
-                      { wallKind, x1, y1, x2, y2: y1 },
-                      { wallKind, x1: x2, y1, x2, y2 },
-                      { wallKind, x1: x2, y1: y2, x2: x1, y2 },
-                      { wallKind, x1, y1: y2, x2: x1, y2: y1 },
+                      { wallKind, x1, y1, x2, y2: y1, movementPenaltyMeters: customPenalty },
+                      { wallKind, x1: x2, y1, x2, y2, movementPenaltyMeters: customPenalty },
+                      { wallKind, x1: x2, y1: y2, x2: x1, y2, movementPenaltyMeters: customPenalty },
+                      { wallKind, x1, y1: y2, x2: x1, y2: y1, movementPenaltyMeters: customPenalty },
                     ],
                   },
                 }
-              ).then((res) => {
+              ).then(async (res) => {
                 if (res.wallIds?.length) {
                   setUndoWallBatches((prev) => [...prev.slice(-24), res.wallIds]);
+                }
+                if (autoRoomTitle) {
+                  const minX = Math.min(x1, x2);
+                  const maxX = Math.max(x1, x2);
+                  const minY = Math.min(y1, y2);
+                  const maxY = Math.max(y1, y2);
+                  await apiFetch(`/api/maps/${currentMap.id}/rooms`, {
+                    method: 'POST',
+                    json: {
+                      name: autoRoomTitle,
+                      color: '#d97706',
+                      visibilityScope: 'public',
+                      polygonPoints: [
+                        { x: minX, y: minY },
+                        { x: maxX, y: minY },
+                        { x: maxX, y: maxY },
+                        { x: minX, y: maxY },
+                      ],
+                    },
+                  });
+                  setRectAutoRoomName('');
                 }
                 return onRefresh();
               });
@@ -1725,6 +1977,7 @@ export function MapWorkspacePanel({
                 blocksMovement: wallKind !== 'passable_wall',
                 isDoor: wallKind === 'door',
                 isOpen: false,
+                movementPenaltyMeters: customPenalty,
               },
             }).then((res) => {
               if (res?.id) {
@@ -1797,7 +2050,7 @@ export function MapWorkspacePanel({
       }
     }
 
-    // PLAY MODE (or Select tool in Edit Mode): Single-click/tap on reachable cell moves selected token!
+    // PLAY MODE (or Select tool in Edit Mode): Single-click/tap on reachable cell moves selected token or vehicle!
     if (
       currentMap.mapType === 'tactical' &&
       (!isEditMode || gmTool === 'select') &&
@@ -1823,6 +2076,21 @@ export function MapWorkspacePanel({
       }
     }
 
+    if (
+      currentMap.mapType === 'tactical' &&
+      (!isEditMode || gmTool === 'select') &&
+      selectedMapVehicle &&
+      (isGm || selectedMapVehicle.helmUserId === currentUserId)
+    ) {
+      const targetKey = `${pt.cellX},${pt.cellY}`;
+      if (reachableKeySet.has(targetKey) || (isGm && (gmMoveOverride || e.altKey))) {
+        if (pt.cellX !== selectedMapVehicle.xCell || pt.cellY !== selectedMapVehicle.yCell) {
+          void commitVehicleMove(selectedMapVehicle, pt.cellX, pt.cellY, e.altKey);
+          return;
+        }
+      }
+    }
+
     // Pan 2D Map Surface
     isPanningRef.current = true;
     panOriginRef.current = { startX: e.clientX, startY: e.clientY, panX: pan.x, panY: pan.y };
@@ -1840,23 +2108,45 @@ export function MapWorkspacePanel({
       return;
     }
 
-    if (placingCreatureId && currentMap?.mapType === 'tactical') {
+    if ((placingCreatureId || placingVehicleId) && currentMap?.mapType === 'tactical') {
       const pt = clientPointToWorld(e.clientX, e.clientY);
-      const placingCreature = workspace.creatures.find((c) => c.id === placingCreatureId);
-      if (pt && placingCreature) {
-        const fp = sizeCategoryToFootprint(placingCreature.sizeCategory);
-        const span = fp < 1 ? 0.5 : Math.max(1, Math.round(fp));
-        const rawX = fp < 1 ? Math.floor(pt.rawCellX * 2) / 2 : pt.cellX;
-        const rawY = fp < 1 ? Math.floor(pt.rawCellY * 2) / 2 : pt.cellY;
-        if (
-          rawX >= 0 &&
-          rawX <= effectiveGridCols - span &&
-          rawY >= 0 &&
-          rawY <= effectiveGridRows - span
-        ) {
-          setPlacementPreviewCell({ xCell: rawX, yCell: rawY });
-        } else {
-          setPlacementPreviewCell(null);
+      if (pt && placingVehicleId) {
+        const veh = (workspace.vehicles ?? []).find((v) => v.id === placingVehicleId);
+        if (veh) {
+          const span =
+            veh.sizeCategory === 'medium'
+              ? 1
+              : veh.sizeCategory === 'huge' || veh.sizeCategory === 'gargantuan'
+                ? 3
+                : 2;
+          if (
+            pt.cellX >= 0 &&
+            pt.cellX <= effectiveGridCols - span &&
+            pt.cellY >= 0 &&
+            pt.cellY <= effectiveGridRows - span
+          ) {
+            setPlacementPreviewCell({ xCell: pt.cellX, yCell: pt.cellY });
+          } else {
+            setPlacementPreviewCell(null);
+          }
+        }
+      } else if (pt && placingCreatureId) {
+        const placingCreature = workspace.creatures.find((c) => c.id === placingCreatureId);
+        if (placingCreature) {
+          const fp = sizeCategoryToFootprint(placingCreature.sizeCategory);
+          const span = fp < 1 ? 0.5 : Math.max(1, Math.round(fp));
+          const rawX = fp < 1 ? Math.floor(pt.rawCellX * 2) / 2 : pt.cellX;
+          const rawY = fp < 1 ? Math.floor(pt.rawCellY * 2) / 2 : pt.cellY;
+          if (
+            rawX >= 0 &&
+            rawX <= effectiveGridCols - span &&
+            rawY >= 0 &&
+            rawY <= effectiveGridRows - span
+          ) {
+            setPlacementPreviewCell({ xCell: rawX, yCell: rawY });
+          } else {
+            setPlacementPreviewCell(null);
+          }
         }
       }
     }
@@ -1882,11 +2172,12 @@ export function MapWorkspacePanel({
       return;
     }
 
-    // Live 1px-precise cursor anchor preview for walls, passable fences, doors, windows, pins, lights & macro fog!
+    // Live 1px-precise cursor anchor preview for walls, rooms, passable fences, doors, windows, pins, lights & macro fog!
     if (
       isEditMode &&
       currentMap &&
       (isSegmentDrawTool(gmTool) ||
+        gmTool === 'define_room' ||
         gmTool === 'add_pin' ||
         gmTool === 'add_light' ||
         gmTool === 'macro_reveal')
@@ -1906,6 +2197,16 @@ export function MapWorkspacePanel({
       }
     } else if (hoveredEraseWallId) {
       setHoveredEraseWallId(null);
+    }
+
+    if (draggingVehicle) {
+      const pt = clientPointToWorld(e.clientX, e.clientY);
+      if (!pt) return;
+      setDraggingVehicle({
+        mapVehicleId: draggingVehicle.mapVehicleId,
+        previewX: pt.cellX,
+        previewY: pt.cellY,
+      });
     }
 
     if (draggingToken) {
@@ -1940,6 +2241,15 @@ export function MapWorkspacePanel({
     if (isBrushingRef.current) {
       isBrushingRef.current = false;
       void commitBrushCells(paintedCellsDraft, erasedWallIdsDraft);
+      return;
+    }
+    if (draggingVehicle) {
+      const mv = rawMapVehicles.find((v) => v.id === draggingVehicle.mapVehicleId);
+      const { previewX, previewY } = draggingVehicle;
+      setDraggingVehicle(null);
+      if (mv && (previewX !== mv.xCell || previewY !== mv.yCell)) {
+        void commitVehicleMove(mv, previewX, previewY, e.altKey);
+      }
       return;
     }
     if (draggingToken) {
@@ -1992,6 +2302,17 @@ export function MapWorkspacePanel({
       .sort((a, b) => Number(a.alreadyOnMap) - Number(b.alreadyOnMap));
   }, [workspace.creatures, rawMapTokens, isGm, currentUserId]);
 
+  const placeableVehicles = useMemo(() => {
+    const placedVIds = new Set(rawMapVehicles.map((mv) => mv.vehicleId));
+    return (workspace.vehicles ?? [])
+      .filter((v) => isGm || v.helmUserId === currentUserId)
+      .map((v) => ({
+        ...v,
+        alreadyOnMap: placedVIds.has(v.id),
+      }))
+      .sort((a, b) => Number(a.alreadyOnMap) - Number(b.alreadyOnMap));
+  }, [workspace.vehicles, rawMapVehicles, isGm, currentUserId]);
+
   const activePlacingCreature = useMemo(
     () =>
       placingCreatureId
@@ -2001,24 +2322,45 @@ export function MapWorkspacePanel({
   );
 
   const renderTokenPlacementControl = () => {
-    if (!currentMap || currentMap.mapType !== 'tactical' || placeableCreatures.length === 0) {
+    if (
+      !currentMap ||
+      currentMap.mapType !== 'tactical' ||
+      (placeableCreatures.length === 0 && placeableVehicles.length === 0)
+    ) {
       return null;
     }
-    const targetId =
-      placeCreatureId && placeableCreatures.some((c) => c.id === placeCreatureId)
-        ? placeCreatureId
-        : placeableCreatures[0]!.id;
-    const isCurrentlyPlacingThis = placingCreatureId === targetId;
+    const defaultVal =
+      placeableCreatures.length > 0
+        ? placeableCreatures[0]!.id
+        : `veh:${placeableVehicles[0]!.id}`;
+    const validOptions = new Set([
+      ...placeableCreatures.map((c) => c.id),
+      ...placeableVehicles.map((v) => `veh:${v.id}`),
+    ]);
+    const targetVal =
+      placeCreatureId && validOptions.has(placeCreatureId) ? placeCreatureId : defaultVal;
+    const isVehChoice = targetVal.startsWith('veh:');
+    const rawEntityId = isVehChoice ? targetVal.slice(4) : targetVal;
+    const isCurrentlyPlacingThis = isVehChoice
+      ? placingVehicleId === rawEntityId
+      : placingCreatureId === rawEntityId;
 
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         <select
-          aria-label="Escolher criatura para posicionar no mapa"
-          value={targetId}
+          aria-label="Escolher criatura ou veículo para posicionar no mapa"
+          value={targetVal}
           onChange={(e) => {
-            setPlaceCreatureId(e.target.value);
-            if (placingCreatureId) {
-              setPlacingCreatureId(e.target.value);
+            const val = e.target.value;
+            setPlaceCreatureId(val);
+            if (placingCreatureId || placingVehicleId) {
+              if (val.startsWith('veh:')) {
+                setPlacingCreatureId(null);
+                setPlacingVehicleId(val.slice(4));
+              } else {
+                setPlacingVehicleId(null);
+                setPlacingCreatureId(val);
+              }
             }
           }}
           className="px-2.5 py-1 rounded-lg border font-semibold"
@@ -2030,6 +2372,12 @@ export function MapWorkspacePanel({
               {c.alreadyOnMap ? ' • Reposicionar' : ''})
             </option>
           ))}
+          {placeableVehicles.map((v) => (
+            <option key={`veh:${v.id}`} value={`veh:${v.id}`}>
+              {vehicleKindBadge(v.vehicleKind)}: {v.name}
+              {v.alreadyOnMap ? ' • Reposicionar' : ''}
+            </option>
+          ))}
         </select>
 
         <button
@@ -2039,9 +2387,14 @@ export function MapWorkspacePanel({
             setMoveError(null);
             if (isCurrentlyPlacingThis) {
               setPlacingCreatureId(null);
+              setPlacingVehicleId(null);
               setPlacementPreviewCell(null);
+            } else if (isVehChoice) {
+              setPlacingCreatureId(null);
+              setPlacingVehicleId(rawEntityId);
             } else {
-              setPlacingCreatureId(targetId);
+              setPlacingVehicleId(null);
+              setPlacingCreatureId(rawEntityId);
             }
           }}
           className="px-3 py-1 rounded-lg font-bold cursor-pointer"
@@ -2486,6 +2839,7 @@ export function MapWorkspacePanel({
                     aria-pressed={gmTool === 'paint_block'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
                       setGmTool('paint_block');
                     }}
                     className="rpg-tool-btn"
@@ -2497,9 +2851,25 @@ export function MapWorkspacePanel({
 
                   <button
                     type="button"
+                    aria-pressed={gmTool === 'paint_terrain'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setRoomDraftPoints([]);
+                      setGmTool('paint_terrain');
+                    }}
+                    className="rpg-tool-btn"
+                    title="Definir nível de dificuldade de locomoção nas células (-1 Calçada 0.75x, 0 Padrão, +1 Lama 2x, +2 Lamaçal 3x)"
+                  >
+                    <Footprints size={13} aria-hidden="true" />
+                    <span>Terreno (Locomoção)</span>
+                  </button>
+
+                  <button
+                    type="button"
                     aria-pressed={gmTool === 'paint_env'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
                       setGmTool('paint_env');
                     }}
                     className="rpg-tool-btn"
@@ -2511,13 +2881,29 @@ export function MapWorkspacePanel({
 
                   <button
                     type="button"
+                    aria-pressed={gmTool === 'define_room'}
+                    onClick={() => {
+                      setWallAnchor(null);
+                      setRoomDraftPoints([]);
+                      setGmTool('define_room');
+                    }}
+                    className="rpg-tool-btn"
+                    title="Gerenciar cômodos do mapa (os personagens ganham tag automática do cômodo atual durante a aventura)"
+                  >
+                    <Home size={13} aria-hidden="true" />
+                    <span>Cômodos ({mapRooms.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
                     aria-pressed={gmTool === 'erase_cell'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
                       setGmTool('erase_cell');
                     }}
                     className="rpg-tool-btn"
-                    title="Apagar células bloqueadas, paredes, cercas, portas ou janelas"
+                    title="Apagar células bloqueadas, terreno, paredes, cercas, portas ou janelas"
                   >
                     <Eraser size={13} aria-hidden="true" />
                     <span>Borracha</span>
@@ -2528,6 +2914,7 @@ export function MapWorkspacePanel({
                     aria-pressed={gmTool === 'draw_wall'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
                       setGmTool('draw_wall');
                     }}
                     className="rpg-tool-btn"
@@ -2542,10 +2929,12 @@ export function MapWorkspacePanel({
                     aria-pressed={gmTool === 'draw_passable_wall'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
+                      setWallMovePenaltyMeters(defaultWallMovementPenaltyMeters('passable_wall'));
                       setGmTool('draw_passable_wall');
                     }}
                     className="rpg-tool-btn"
-                    title="Desenhar parede atravessável (ex: cerca ou mureta que um jogador pode pular)"
+                    title="Desenhar parede atravessável (ex: cerca/mureta — adiciona dificuldade extra de travessia ao pular)"
                   >
                     <FencePassableGlyph />
                     <span>Parede Atravessável</span>
@@ -2556,10 +2945,11 @@ export function MapWorkspacePanel({
                     aria-pressed={gmTool === 'draw_door'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
                       setGmTool('draw_door');
                     }}
                     className="rpg-tool-btn"
-                    title="Adicionar porta interativa (recorta automaticamente a parede se aplicada sobre ela)"
+                    title="Adicionar porta interativa (substitui ou divide a parede em partes menores automaticamente)"
                   >
                     <DoorClosed size={13} aria-hidden="true" />
                     <span>Porta</span>
@@ -2570,10 +2960,12 @@ export function MapWorkspacePanel({
                     aria-pressed={gmTool === 'draw_window'}
                     onClick={() => {
                       setWallAnchor(null);
+                      setRoomDraftPoints([]);
+                      setWallMovePenaltyMeters(defaultWallMovementPenaltyMeters('window'));
                       setGmTool('draw_window');
                     }}
                     className="rpg-tool-btn"
-                    title="Adicionar janela (permite luz e visão através da parede; recorta parede existente automaticamente)"
+                    title="Adicionar janela (divide a parede automaticamente e exige custo maior de travessia que uma porta)"
                   >
                     <WindowPaneGlyph />
                     <span>Janela</span>
@@ -2693,6 +3085,199 @@ export function MapWorkspacePanel({
             </span>
 
             {renderTokenPlacementControl()}
+
+            {currentMap.mapType === 'tactical' && gmTool === 'paint_terrain' && (
+              <div
+                className="w-full rounded-xl border p-2 flex flex-wrap items-center justify-between gap-2"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold" style={{ color: 'var(--fg-secondary)' }}>
+                    🥾 Dificuldade de Locomoção:
+                  </span>
+                  {(
+                    [
+                      [-1, '🛣️ -1 Calçada / Estrada (0.75× — Favorece)'],
+                      [0, '⬜ 0 Padrão (1.0×)'],
+                      [1, '🌧️ +1 Lama / Difícil (2.0×)'],
+                      [2, '🪨 +2 Lamaçal / Muito Difícil (3.0×)'],
+                    ] as Array<[TerrainDifficultyLevel, string]>
+                  ).map(([lvl, label]) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      aria-pressed={terrainBrushLevel === lvl && !terrainCustomMult.trim()}
+                      onClick={() => {
+                        setTerrainBrushLevel(lvl);
+                        setTerrainCustomMult('');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                      style={{
+                        background:
+                          terrainBrushLevel === lvl && !terrainCustomMult.trim()
+                            ? 'var(--accent-amber)'
+                            : 'var(--bg-inset)',
+                        color:
+                          terrainBrushLevel === lvl && !terrainCustomMult.trim()
+                            ? 'var(--accent-amber-fg)'
+                            : 'var(--fg-primary)',
+                        borderColor:
+                          terrainBrushLevel === lvl && !terrainCustomMult.trim()
+                            ? 'var(--accent-amber)'
+                            : 'var(--border-subtle)',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-1.5">
+                  <span style={{ color: 'var(--fg-muted)' }}>Multiplicador livre:</span>
+                  <input
+                    type="number"
+                    min={0.25}
+                    max={10}
+                    step={0.25}
+                    placeholder="Ex: 1.5"
+                    value={terrainCustomMult}
+                    onChange={(e) => setTerrainCustomMult(e.target.value)}
+                    className="w-20 px-2 py-1 rounded-lg border font-mono-tabular"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  />
+                </label>
+              </div>
+            )}
+
+            {currentMap.mapType === 'tactical' && gmTool === 'define_room' && (
+              <div
+                className="w-full rounded-xl border p-2.5 flex flex-col gap-2"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">🏛️ Demarcar Cômodo:</span>
+                    <div
+                      role="group"
+                      aria-label="Formato do cômodo"
+                      className="inline-flex rounded-lg border p-0.5"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={roomShapeMode === 'rect'}
+                        onClick={() => {
+                          setRoomDraftPoints([]);
+                          setRoomShapeMode('rect');
+                        }}
+                        className="px-2.5 py-1 rounded-md font-semibold cursor-pointer"
+                        style={{
+                          background: roomShapeMode === 'rect' ? 'var(--accent-amber)' : 'transparent',
+                          color: roomShapeMode === 'rect' ? 'var(--accent-amber-fg)' : 'var(--fg-secondary)',
+                        }}
+                      >
+                        Retângulo (2 cliques)
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={roomShapeMode === 'polygon'}
+                        onClick={() => {
+                          setRoomDraftPoints([]);
+                          setRoomShapeMode('polygon');
+                        }}
+                        className="px-2.5 py-1 rounded-md font-semibold cursor-pointer"
+                        style={{
+                          background: roomShapeMode === 'polygon' ? 'var(--accent-amber)' : 'transparent',
+                          color: roomShapeMode === 'polygon' ? 'var(--accent-amber-fg)' : 'var(--fg-secondary)',
+                        }}
+                      >
+                        Polígono Livre
+                      </button>
+                    </div>
+                    <span style={{ color: 'var(--fg-muted)' }}>
+                      {roomShapeMode === 'rect'
+                        ? roomDraftPoints.length === 0
+                          ? 'Clique no 1º canto do cômodo no mapa.'
+                          : 'Clique no canto oposto para nomear o cômodo.'
+                        : `Vértices: ${roomDraftPoints.length} (clique no 1º ponto ou Concluir com 3+ vértices).`}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {roomShapeMode === 'polygon' && roomDraftPoints.length >= 3 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewRoomModalPoints([...roomDraftPoints]);
+                          setRoomDraftPoints([]);
+                          setRoomName('');
+                          setRoomDesc('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
+                        style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+                      >
+                        Concluir Cômodo
+                      </button>
+                    )}
+                    {roomDraftPoints.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setRoomDraftPoints([])}
+                        className="px-2.5 py-1 rounded-lg border cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        Cancelar Traçado
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {mapRooms.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span style={{ color: 'var(--fg-muted)' }}>Cômodos neste mapa:</span>
+                    {mapRooms.map((rm: MapRoomRecord) => (
+                      <span
+                        key={rm.id}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-semibold"
+                        style={{
+                          borderColor: rm.color,
+                          background: 'var(--bg-surface)',
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: '8px',
+                            height: '8px',
+                            borderRadius: '999px',
+                            background: rm.color,
+                          }}
+                        />
+                        <span>{rm.name}</span>
+                        {rm.visibilityScope === 'gm_only' && (
+                          <span className="text-[10px]" style={{ color: 'var(--accent-amber)' }}>
+                            (GM)
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`Remover cômodo ${rm.name}`}
+                          onClick={() =>
+                            void apiFetch(`/api/rooms/${rm.id}`, { method: 'DELETE' }).then(() =>
+                              onRefresh()
+                            )
+                          }
+                          className="cursor-pointer"
+                          style={{ color: 'var(--status-err)' }}
+                        >
+                          <Trash2 size={11} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {currentMap.mapType === 'tactical' && gmTool === 'paint_env' && (
               <label className="flex items-center gap-1.5">
@@ -2843,6 +3428,40 @@ export function MapWorkspacePanel({
                       <option value="half">Cantos &amp; Meio (½)</option>
                     </select>
                   </label>
+
+                  {/* 5. Extra Traversal Difficulty for Passable Walls & Windows */}
+                  {(gmTool === 'draw_passable_wall' || gmTool === 'draw_window') && (
+                    <label className="flex items-center gap-1" title="Penalidade adicional de movimento em metros ao pular a cerca ou escalar a janela aberta">
+                      <span style={{ color: 'var(--fg-muted)' }}>Custo Travessia (+m):</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step={0.5}
+                        value={wallMovePenaltyMeters}
+                        onChange={(e) =>
+                          setWallMovePenaltyMeters(Math.max(0, Number(e.target.value) || 0))
+                        }
+                        className="w-16 px-2 py-1 rounded-lg border font-mono-tabular font-semibold"
+                        style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                      />
+                    </label>
+                  )}
+
+                  {/* 6. Optional 1-step Room Naming when building a 4-wall room */}
+                  {(gmTool === 'draw_wall' || gmTool === 'draw_passable_wall') &&
+                    edgeBuildMode === 'rect' && (
+                      <label className="flex items-center gap-1">
+                        <span style={{ color: 'var(--fg-muted)' }}>Nome do Cômodo:</span>
+                        <input
+                          placeholder="Ex: Salão de Banquetes"
+                          value={rectAutoRoomName}
+                          onChange={(e) => setRectAutoRoomName(e.target.value)}
+                          className="w-40 px-2 py-1 rounded-lg border"
+                          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                        />
+                      </label>
+                    )}
                 </div>
 
                 {/* Live Coordinates + Undo + Finish Chain Controls */}
@@ -3115,6 +3734,63 @@ export function MapWorkspacePanel({
                     </g>
                   )}
 
+                  {/* Named Map Rooms (Subtle Architectural Tint + Title Badge) */}
+                  {mapRooms.map((rm: MapRoomRecord) => {
+                    if (rm.polygonPoints.length < 3) return null;
+                    const cxCell =
+                      rm.polygonPoints.reduce((acc, p) => acc + p.x, 0) / rm.polygonPoints.length;
+                    const cyCell =
+                      rm.polygonPoints.reduce((acc, p) => acc + p.y, 0) / rm.polygonPoints.length;
+
+                    if (effectiveViewerUserId && visionStates) {
+                      const cIdx =
+                        Math.max(0, Math.min(effectiveGridRows - 1, Math.floor(cyCell))) *
+                          effectiveGridCols +
+                        Math.max(0, Math.min(effectiveGridCols - 1, Math.floor(cxCell)));
+                      if ((visionStates[cIdx] ?? 0) < VISION_EXPLORED) {
+                        return null;
+                      }
+                    }
+
+                    const ptsAttr = rm.polygonPoints
+                      .map(
+                        (p) =>
+                          `${effectiveOffX + p.x * effectiveSizePx},${effectiveOffY + p.y * effectiveSizePx}`
+                      )
+                      .join(' ');
+                    const cxPx = effectiveOffX + cxCell * effectiveSizePx;
+                    const cyPx = effectiveOffY + cyCell * effectiveSizePx;
+
+                    return (
+                      <g key={`room-${rm.id}`}>
+                        <polygon
+                          points={ptsAttr}
+                          fill={rm.color}
+                          fillOpacity={isEditMode ? 0.16 : 0.05}
+                          stroke={rm.color}
+                          strokeOpacity={isEditMode ? 0.85 : 0.35}
+                          strokeDasharray={isEditMode ? '6 4' : undefined}
+                          strokeWidth={gridStrokeWidth}
+                        />
+                        <text
+                          x={cxPx}
+                          y={cyPx}
+                          textAnchor="middle"
+                          dominantBaseline="middle"
+                          fill="#f8fafc"
+                          stroke="#090b10"
+                          strokeWidth={Math.max(2.5, 3 / Math.min(1, zoom))}
+                          paintOrder="stroke"
+                          fontSize={Math.max(11, 12 / Math.min(1, zoom))}
+                          fontWeight="700"
+                          opacity={isEditMode ? 0.95 : 0.72}
+                        >
+                          🏛️ {rm.name}
+                        </text>
+                      </g>
+                    );
+                  })}
+
                   {/* Reachable Movement Cells Highlight */}
                   {reachableCells.map((rc) => (
                     <rect
@@ -3130,7 +3806,7 @@ export function MapWorkspacePanel({
                     />
                   ))}
 
-                  {/* Cell Overrides: Red Blocked Cells ONLY shown in Edit Mode! */}
+                  {/* Cell Overrides: Red Blocked Cells ONLY in Edit Mode + Terrain Locomotion Difficulty! */}
                   {mapCellOverrides.map((ov) => {
                     const x = effectiveOffX + ov.cellX * effectiveSizePx;
                     const y = effectiveOffY + ov.cellY * effectiveSizePx;
@@ -3149,19 +3825,62 @@ export function MapWorkspacePanel({
                         />
                       );
                     }
-                    if (ov.environmentStateId) {
+                    const mult = terrainLevelToMultiplier(
+                      ov.movementCostLevel,
+                      ov.customCostMultiplier
+                    );
+                    const hasTerrainCost = Math.abs(mult - 1) > 0.01;
+
+                    if (ov.environmentStateId || hasTerrainCost) {
+                      const fillCol = ov.environmentStateId
+                        ? isEditMode
+                          ? 'rgba(56, 189, 248, 0.28)'
+                          : 'rgba(56, 189, 248, 0.14)'
+                        : mult < 1
+                          ? isEditMode
+                            ? 'rgba(52, 211, 153, 0.24)'
+                            : 'rgba(52, 211, 153, 0.08)'
+                          : mult >= 2.5
+                            ? isEditMode
+                              ? 'rgba(180, 83, 9, 0.38)'
+                              : 'rgba(180, 83, 9, 0.14)'
+                            : isEditMode
+                              ? 'rgba(217, 119, 6, 0.3)'
+                              : 'rgba(217, 119, 6, 0.1)';
+                      const strokeCol = ov.environmentStateId
+                        ? 'rgba(125, 211, 252, 0.65)'
+                        : mult < 1
+                          ? 'rgba(52, 211, 153, 0.7)'
+                          : 'rgba(245, 158, 11, 0.75)';
                       return (
-                        <rect
-                          key={ov.id}
-                          x={x}
-                          y={y}
-                          width={effectiveSizePx}
-                          height={effectiveSizePx}
-                          fill={isEditMode ? 'rgba(56, 189, 248, 0.28)' : 'rgba(56, 189, 248, 0.14)'}
-                          stroke="rgba(125, 211, 252, 0.65)"
-                          strokeDasharray="4 3"
-                          strokeWidth={gridStrokeWidth}
-                        />
+                        <g key={ov.id}>
+                          <rect
+                            x={x}
+                            y={y}
+                            width={effectiveSizePx}
+                            height={effectiveSizePx}
+                            fill={fillCol}
+                            stroke={isEditMode || ov.environmentStateId ? strokeCol : 'none'}
+                            strokeDasharray="4 3"
+                            strokeWidth={gridStrokeWidth}
+                          />
+                          {isEditMode && hasTerrainCost && (
+                            <text
+                              x={x + effectiveSizePx / 2}
+                              y={y + effectiveSizePx / 2}
+                              textAnchor="middle"
+                              dominantBaseline="middle"
+                              fill="#f8fafc"
+                              stroke="#090b10"
+                              strokeWidth={2}
+                              paintOrder="stroke"
+                              fontSize={Math.max(9, 10 / Math.min(1, zoom))}
+                              fontWeight="700"
+                            >
+                              {mult}×
+                            </text>
+                          )}
+                        </g>
                       );
                     }
                     return null;
@@ -3405,6 +4124,100 @@ export function MapWorkspacePanel({
                       );
                     })}
 
+                {/* Vehicle Hull Tokens Layer (`map_vehicles` — Material Entities Without Consciousness) */}
+                {displayedMapVehicles.map((mv) => {
+                  const isDraggingVeh = draggingVehicle?.mapVehicleId === mv.id;
+                  const drawX = isDraggingVeh ? draggingVehicle.previewX : mv.xCell;
+                  const drawY = isDraggingVeh ? draggingVehicle.previewY : mv.yCell;
+                  const pxSize = Math.max(44, mv.sizeFootprint * effectiveSizePx - 4);
+                  const leftPx = effectiveOffX + drawX * effectiveSizePx + 2;
+                  const topPx = effectiveOffY + drawY * effectiveSizePx + 2;
+                  const isVehSelected = selectedMapVehicleId === mv.id;
+                  const canDrive = isGm || mv.helmUserId === currentUserId;
+                  const hullPct =
+                    mv.hullHpMax > 0
+                      ? Math.max(0, Math.min(100, Math.round((mv.hullHpCurrent / mv.hullHpMax) * 100)))
+                      : 100;
+
+                  return (
+                    <div
+                      key={`mv-${mv.id}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Veículo ${mv.vehicleName} (${mv.effectiveMovementMeters}m deslocamento)`}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelectedTokenId(null);
+                        setSelectedMapVehicleId(mv.id);
+                        if ((!isEditMode || gmTool === 'select') && canDrive && e.button === 0) {
+                          setDraggingVehicle({
+                            mapVehicleId: mv.id,
+                            previewX: mv.xCell,
+                            previewY: mv.yCell,
+                          });
+                        }
+                      }}
+                      className="rounded-xl flex flex-col items-center justify-center font-bold shadow-xl p-1 text-center"
+                      style={{
+                        position: 'absolute',
+                        left: `${leftPx}px`,
+                        top: `${topPx}px`,
+                        width: `${pxSize}px`,
+                        height: `${pxSize}px`,
+                        pointerEvents: placingCreatureId || placingVehicleId ? 'none' : undefined,
+                        zIndex: 22,
+                        opacity: mv.isHidden ? 0.55 : 1,
+                        border: isVehSelected
+                          ? '3px solid #fbbf24'
+                          : mv.canMoveUnderOwnOrDraftPower
+                            ? '2.5px solid #d97706'
+                            : '2.5px dashed #94a3b8',
+                        background: mv.imageUrl
+                          ? `center / cover no-repeat url(${mv.imageUrl})`
+                          : 'rgba(30, 22, 14, 0.88)',
+                        color: '#fef3c7',
+                        boxShadow: '0 8px 20px rgba(0,0,0,0.65)',
+                        cursor: canDrive ? 'grab' : 'pointer',
+                      }}
+                    >
+                      <span className="text-[11px] leading-tight drop-shadow">
+                        {vehicleKindBadge(mv.vehicleKind)}
+                      </span>
+                      <span className="text-[10px] leading-tight truncate max-w-full px-1">
+                        {mv.vehicleName}
+                      </span>
+                      {!mv.canMoveUnderOwnOrDraftPower && (
+                        <span
+                          className="text-[9px] px-1 rounded mt-0.5"
+                          style={{ background: '#7f1d1d', color: '#fecaca' }}
+                        >
+                          Sem tração
+                        </span>
+                      )}
+                      <div
+                        style={{
+                          position: 'absolute',
+                          bottom: '-6px',
+                          width: '86%',
+                          height: '5px',
+                          borderRadius: '999px',
+                          background: '#0f172a',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${hullPct}%`,
+                            height: '100%',
+                            background: hullPct > 40 ? '#d97706' : '#ef4444',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+
                 {/* Token Layer */}
                 {displayedTokens.map((tok) => {
                   const isDraggingThis = draggingToken?.tokenId === tok.id;
@@ -3429,9 +4242,10 @@ export function MapWorkspacePanel({
                       key={tok.id}
                       role="button"
                       tabIndex={0}
-                      aria-label={`Token ${tok.creatureName} (${tok.effectiveMovementMeters}m movimento)`}
+                      aria-label={`Token ${tok.creatureName} (${tok.effectiveMovementMeters}m movimento${tok.currentRoomName ? ` • ${tok.currentRoomName}` : ''})`}
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        setSelectedMapVehicleId(null);
                         setSelectedTokenId(tok.id);
                         if ((!isEditMode || gmTool === 'select') && canMove && e.button === 0) {
                           setDraggingToken({
@@ -3452,7 +4266,7 @@ export function MapWorkspacePanel({
                         top: `${topPx}px`,
                         width: `${pxSize}px`,
                         height: `${pxSize}px`,
-                        pointerEvents: placingCreatureId ? 'none' : undefined,
+                        pointerEvents: placingCreatureId || placingVehicleId ? 'none' : undefined,
                         zIndex: tok.mountedOnTokenId ? 26 : 24,
                         opacity: tok.isHidden ? 0.55 : 1,
                         border: isSelected
@@ -3473,6 +4287,26 @@ export function MapWorkspacePanel({
                       {!tok.avatarUrl && (
                         <span style={{ fontSize: `${Math.max(11, Math.round(pxSize * 0.32))}px` }}>
                           {tok.creatureName.slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
+
+                      {/* Live Room Tag Pill above Character Token */}
+                      {tok.currentRoomName && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap shadow"
+                          style={{
+                            position: 'absolute',
+                            top: '-21px',
+                            left: '50%',
+                            transform: `translateX(-50%) scale(${Math.max(0.75, Math.min(1.3, pinInvScale))})`,
+                            background: 'rgba(15, 23, 42, 0.92)',
+                            color: '#fef3c7',
+                            border: `1px solid ${tok.currentRoomColor ?? '#d97706'}`,
+                            fontSize: '9px',
+                            pointerEvents: 'none',
+                          }}
+                        >
+                          🏛️ {tok.currentRoomName}
                         </span>
                       )}
 
@@ -3661,15 +4495,77 @@ export function MapWorkspacePanel({
                 LIVE CREATION PREVIEWS (1px-Anchored Walls, Fences, Doors, Windows, Lights, Macro Fog & Pins!)
                 Rendered at zIndex 36 so previews stay 100% visible even in dark dungeons!
                ============================================================== */}
-            {isEditMode && (hoverAnchor || wallAnchor || newPinCoords) && (
+            {isEditMode &&
+              (hoverAnchor || wallAnchor || newPinCoords || roomDraftPoints.length > 0) && (
               <>
-                {/* 1. SVG Geometry Preview Layer (Walls, Passable Walls, Doors, Windows, Lights & Macro Fog) */}
+                {/* 1. SVG Geometry Preview Layer (Walls, Rooms, Passable Walls, Doors, Windows, Lights & Macro Fog) */}
                 <svg
                   width={currentMap.widthPx}
                   height={currentMap.heightPx}
                   aria-hidden="true"
                   style={{ position: 'absolute', inset: 0, zIndex: 36, pointerEvents: 'none' }}
                 >
+                  {/* Live Room Area Draft Preview (`define_room`) */}
+                  {currentMap.mapType === 'tactical' &&
+                    gmTool === 'define_room' &&
+                    (roomDraftPoints.length > 0 || hoverAnchor) &&
+                    (() => {
+                      const cursorPt: MapRoomPoint | null = hoverAnchor
+                        ? { x: hoverAnchor.exactCellX, y: hoverAnchor.exactCellY }
+                        : null;
+                      if (roomShapeMode === 'rect' && roomDraftPoints.length === 1 && cursorPt) {
+                        const p1 = roomDraftPoints[0]!;
+                        const xPx = effectiveOffX + Math.min(p1.x, cursorPt.x) * effectiveSizePx;
+                        const yPx = effectiveOffY + Math.min(p1.y, cursorPt.y) * effectiveSizePx;
+                        const wPx = Math.abs(cursorPt.x - p1.x) * effectiveSizePx;
+                        const hPx = Math.abs(cursorPt.y - p1.y) * effectiveSizePx;
+                        return (
+                          <rect
+                            x={xPx}
+                            y={yPx}
+                            width={wPx}
+                            height={hPx}
+                            fill="rgba(217, 119, 6, 0.22)"
+                            stroke="#fbbf24"
+                            strokeDasharray="7 4"
+                            strokeWidth={Math.max(2.5, 3 / Math.min(1, zoom))}
+                          />
+                        );
+                      }
+                      const pts = cursorPt ? [...roomDraftPoints, cursorPt] : roomDraftPoints;
+                      if (pts.length === 0) return null;
+                      const polyStr = pts
+                        .map(
+                          (p) =>
+                            `${effectiveOffX + p.x * effectiveSizePx},${effectiveOffY + p.y * effectiveSizePx}`
+                        )
+                        .join(' ');
+                      return (
+                        <g>
+                          {pts.length >= 2 && (
+                            <polygon
+                              points={polyStr}
+                              fill="rgba(217, 119, 6, 0.18)"
+                              stroke="#fbbf24"
+                              strokeDasharray="6 4"
+                              strokeWidth={Math.max(2.2, 2.8 / Math.min(1, zoom))}
+                            />
+                          )}
+                          {pts.map((p, idx) => (
+                            <circle
+                              key={`rm-pt-${idx}`}
+                              cx={effectiveOffX + p.x * effectiveSizePx}
+                              cy={effectiveOffY + p.y * effectiveSizePx}
+                              r={Math.max(4.5, 5.5 / Math.min(1, zoom))}
+                              fill={idx === 0 ? '#34d399' : '#fbbf24'}
+                              stroke="#0f172a"
+                              strokeWidth={2}
+                            />
+                          ))}
+                        </g>
+                      );
+                    })()}
+
                   {/* Segment Tools Live Preview (`draw_wall`, `draw_passable_wall`, `draw_door`, `draw_window`) */}
                   {currentMap.mapType === 'tactical' &&
                     isSegmentDrawTool(gmTool) &&
@@ -4041,8 +4937,29 @@ export function MapWorkspacePanel({
                               ).toFixed(1);
                               return `Cômodo ${wPx}×${hPx}px (${wM}×${hM}m)${snapTag}`;
                             }
+                            let carveTag = '';
+                            if (
+                              wallAnchor &&
+                              lenPx >= 4 &&
+                              (gmTool === 'draw_door' || gmTool === 'draw_window')
+                            ) {
+                              const carved = carveOpeningInCollinearWalls(
+                                mapWalls,
+                                wallAnchor.exactCellX,
+                                wallAnchor.exactCellY,
+                                endPt.exactCellX,
+                                endPt.exactCellY,
+                                Math.max(0.24, 10 / Math.max(16, effectiveSizePx))
+                              );
+                              if (carved.deletedWallIds.length > 0) {
+                                carveTag =
+                                  carved.replacementSegments.length >= 2
+                                    ? ` • ✂️ Divide aresta (${carved.replacementSegments.length} partes)`
+                                    : ' • ✂️ Substitui trecho da parede';
+                              }
+                            }
                             return wallAnchor
-                              ? `${lenPx}px • ${angleDeg}° (${lenMeters}m)${snapTag}`
+                              ? `${lenPx}px • ${angleDeg}° (${lenMeters}m)${snapTag}${carveTag}`
                               : `(${Math.round(endPt.pxX)}, ${Math.round(endPt.pxY)})px${snapTag}`;
                           })()}
                         </div>
@@ -4458,7 +5375,7 @@ export function MapWorkspacePanel({
       )}
 
       {/* ====================================================================
-          4. SELECTED TOKEN INSPECTOR & MOUNT COUPLING BAR
+          4. SELECTED TOKEN / VEHICLE INSPECTOR & COUPLING BAR
          ==================================================================== */}
       {selectedToken && currentMap?.mapType === 'tactical' && (
         <div
@@ -4467,6 +5384,18 @@ export function MapWorkspacePanel({
         >
           <div className="flex flex-wrap items-center gap-2.5">
             <strong className="font-display text-sm">{selectedToken.creatureName}</strong>
+            {selectedToken.currentRoomName && (
+              <span
+                className="px-2.5 py-0.5 rounded-full font-bold"
+                style={{
+                  background: 'var(--accent-amber-soft)',
+                  border: `1px solid ${selectedToken.currentRoomColor ?? 'var(--accent-amber)'}`,
+                  color: 'var(--fg-primary)',
+                }}
+              >
+                🏛️ {selectedToken.currentRoomName}
+              </span>
+            )}
             <span
               className="px-2 py-0.5 rounded-full border font-mono-tabular"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--fg-secondary)' }}
@@ -4586,6 +5515,52 @@ export function MapWorkspacePanel({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {selectedMapVehicle && currentMap?.mapType === 'tactical' && (
+        <div
+          className="rounded-xl border p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Caravan size={15} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
+            <strong className="font-display text-sm">{selectedMapVehicle.vehicleName}</strong>
+            <span className="px-2 py-0.5 rounded-full border font-mono-tabular" style={{ borderColor: 'var(--border-subtle)' }}>
+              Casco: {selectedMapVehicle.hullHpCurrent}/{selectedMapVehicle.hullHpMax} PV • Alcance:{' '}
+              {selectedMapVehicle.effectiveMovementMeters}m
+            </span>
+            <span style={{ color: 'var(--fg-muted)' }}>
+              🐎 Tração: {selectedMapVehicle.pullerCreatureIds.length} • 👥 Embarcados:{' '}
+              {selectedMapVehicle.passengerCreatureIds.length}
+            </span>
+            {selectedMapVehicle.currentRoomName && (
+              <span
+                className="px-2 py-0.5 rounded-full font-bold"
+                style={{ background: 'var(--accent-amber-soft)', color: 'var(--fg-primary)' }}
+              >
+                🏛️ {selectedMapVehicle.currentRoomName}
+              </span>
+            )}
+          </div>
+
+          {isGm && (
+            <button
+              type="button"
+              onClick={() =>
+                void apiFetch(`/api/map-vehicles/${selectedMapVehicle.id}`, {
+                  method: 'DELETE',
+                }).then(() => {
+                  setSelectedMapVehicleId(null);
+                  return onRefresh();
+                })
+              }
+              className="px-2.5 py-1 rounded-lg border cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+            >
+              Remover do Mapa
+            </button>
+          )}
         </div>
       )}
 
@@ -4878,6 +5853,119 @@ export function MapWorkspacePanel({
               style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
             >
               Salvar Marcador
+            </button>
+          </div>
+        </form>
+      </LightDismissDialog>
+
+      <LightDismissDialog
+        open={Boolean(newRoomModalPoints)}
+        onClose={() => setNewRoomModalPoints(null)}
+        title="Novo Cômodo / Área no Mapa"
+        subtitle="Durante a aventura, os personagens posicionados nesta área exibem a tag automática do cômodo."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!currentMap || !newRoomModalPoints || !roomName.trim()) return;
+            void apiFetch(`/api/maps/${currentMap.id}/rooms`, {
+              method: 'POST',
+              json: {
+                name: roomName.trim(),
+                description: roomDesc.trim(),
+                color: roomColor,
+                visibilityScope: roomScope,
+                environmentStateId: roomEnvId || null,
+                polygonPoints: newRoomModalPoints,
+              },
+            }).then(() => {
+              setNewRoomModalPoints(null);
+              return onRefresh();
+            });
+          }}
+          className="flex flex-col gap-3 text-xs"
+        >
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Nome do Cômodo</span>
+            <input
+              required
+              placeholder="Ex: Salão do Trono, Cozinha, Pátio Interno..."
+              value={roomName}
+              onChange={(e) => setRoomName(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold">Cor da Tag &amp; Borda</span>
+              <input
+                type="color"
+                value={roomColor}
+                onChange={(e) => setRoomColor(e.target.value)}
+                className="h-9 w-full px-1.5 py-1 rounded-xl border cursor-pointer"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold">Visibilidade da Tag</span>
+              <select
+                value={roomScope}
+                onChange={(e) => setRoomScope(e.target.value as 'public' | 'gm_only')}
+                className="px-3 py-2 rounded-xl border"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              >
+                <option value="public">Público (Jogadores veem a tag)</option>
+                <option value="gm_only">Apenas Mestre (Cômodo secreto)</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Clima / Zona Ambiental do Cômodo (Opcional)</span>
+            <select
+              value={roomEnvId}
+              onChange={(e) => setRoomEnvId(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            >
+              <option value="">Sem efeito ambiental específico</option>
+              {stage2.environmentStates.map((env) => (
+                <option key={env.id} value={env.id}>
+                  {env.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="font-semibold">Notas / Descrição (Opcional)</span>
+            <textarea
+              rows={2}
+              value={roomDesc}
+              onChange={(e) => setRoomDesc(e.target.value)}
+              className="px-3 py-2 rounded-xl border"
+              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+            />
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setNewRoomModalPoints(null)}
+              className="px-4 py-2 rounded-xl border cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+              style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+            >
+              Salvar Cômodo
             </button>
           </div>
         </form>

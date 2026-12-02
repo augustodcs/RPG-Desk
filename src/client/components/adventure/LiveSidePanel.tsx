@@ -6,19 +6,26 @@ import {
   Flame,
   Lock,
   MessageSquare,
+  Pencil,
   Plus,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Swords,
+  Trash2,
   Unlock,
   XCircle,
 } from 'lucide-react';
 import { formatInGameTick, formatRemainingDuration } from '@shared/engine/memory.ts';
 import type { AdventureWorkspacePayload } from '@shared/etapa1-types.ts';
 import type {
+  ActionModifiersMap,
+  BundledEffectRule,
+  ModifierPresetRecord,
   RandomTableEntry,
   ResolvedTableRollPayload,
   Stage2SupplementPayload,
+  StatModifierRule,
 } from '@shared/etapa2-types.ts';
 import type { Stage3SupplementPayload } from '@shared/etapa3-types.ts';
 import type { ActionCategory, DieType, VisibilityScope } from '@shared/types.ts';
@@ -117,8 +124,131 @@ export function LiveSidePanel({
   const [envPresetId, setEnvPresetId] = useState(stage2.modifierPresets[0]?.id ?? '');
   const [envMandatory, setEnvMandatory] = useState(true);
 
+  // --- Presets, Multi-Effect Climates & Custom Categories Modal ---
+  const [presetsModalOpen, setPresetsModalOpen] = useState(false);
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [prName, setPrName] = useState('');
+  const [prCategory, setPrCategory] = useState<ModifierPresetRecord['category']>('weather');
+  const [prCustomCatLabel, setPrCustomCatLabel] = useState('');
+  const [prDescription, setPrDescription] = useState('');
+  const [prBaseStats, setPrBaseStats] = useState<StatModifierRule[]>([]);
+  const [prBaseActions, setPrBaseActions] = useState<ActionModifiersMap>({});
+  const [prBundled, setPrBundled] = useState<BundledEffectRule[]>([]);
+  const [prGlobal, setPrGlobal] = useState(false);
+  const [prSaving, setPrSaving] = useState(false);
+
+  const [catDomain, setCatDomain] = useState<'environment' | 'preset' | 'class'>('environment');
+  const [catName, setCatName] = useState('');
+  const [catColor, setCatColor] = useState('#ea580c');
+  const [catDesc, setCatDesc] = useState('');
+  const [catGlobal, setCatGlobal] = useState(true);
+
   const [initAddCreatureId, setInitAddCreatureId] = useState('');
   const [initAddScore, setInitAddScore] = useState('12');
+
+  function startNewPresetDraft() {
+    setEditingPresetId(null);
+    setPrName('');
+    setPrCategory('weather');
+    setPrCustomCatLabel('');
+    setPrDescription('');
+    setPrBaseStats([]);
+    setPrBaseActions({});
+    setPrBundled([
+      {
+        id: `rule_${Date.now()}`,
+        name: 'Efeito Inicial',
+        effectCategory: 'weather',
+        customCategoryLabel: null,
+        description: '',
+        triggerAfterSeconds: 0,
+        statModifiers: [],
+        actionModifiers: {},
+      },
+    ]);
+    setPrGlobal(false);
+  }
+
+  function loadPresetIntoEditor(p: ModifierPresetRecord) {
+    setEditingPresetId(p.id);
+    setPrName(p.name);
+    setPrCategory(p.category);
+    setPrCustomCatLabel(p.customCategoryLabel ?? '');
+    setPrDescription(p.description);
+    setPrBaseStats([...p.defaultStatModifiers]);
+    setPrBaseActions({ ...p.defaultActionModifiers });
+    setPrBundled(
+      p.bundledEffects.map((r) => ({
+        ...r,
+        statModifiers: [...r.statModifiers],
+        actionModifiers: { ...r.actionModifiers },
+      }))
+    );
+    setPrGlobal(p.adventureId === null);
+  }
+
+  async function handleSavePreset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!prName.trim()) return;
+    setPrSaving(true);
+    try {
+      const payload = {
+        adventureId: workspace.adventure.id,
+        name: prName.trim(),
+        category: prCategory,
+        customCategoryLabel: prCustomCatLabel.trim() || null,
+        description: prDescription.trim(),
+        defaultStatModifiers: prBaseStats,
+        defaultActionModifiers: prBaseActions,
+        bundledEffects: prBundled,
+        isGlobal: prGlobal,
+      };
+      if (editingPresetId) {
+        await apiFetch(`/api/modifier-presets/${editingPresetId}`, {
+          method: 'PATCH',
+          json: payload,
+        });
+      } else {
+        await apiFetch(`/api/adventures/${workspace.adventure.id}/modifier-presets`, {
+          method: 'POST',
+          json: payload,
+        });
+      }
+      await onRefresh();
+      startNewPresetDraft();
+    } finally {
+      setPrSaving(false);
+    }
+  }
+
+  async function handleDeletePreset(presetId: string) {
+    await apiFetch(`/api/modifier-presets/${presetId}`, { method: 'DELETE' });
+    if (editingPresetId === presetId) startNewPresetDraft();
+    await onRefresh();
+  }
+
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    await apiFetch(`/api/adventures/${workspace.adventure.id}/categories`, {
+      method: 'POST',
+      json: {
+        domain: catDomain,
+        name: catName.trim(),
+        color: catColor,
+        description: catDesc.trim(),
+        isGlobal: catGlobal,
+      },
+    });
+    setCatName('');
+    setCatDesc('');
+    await onRefresh();
+  }
+
+  async function handleDeleteCategory(categoryId: string) {
+    await apiFetch(`/api/categories/${categoryId}`, { method: 'DELETE' });
+    await onRefresh();
+  }
 
   const currentInteraction =
     stage2.interactions.find((i) => i.id === activeInteractionId) ??
@@ -1067,20 +1197,39 @@ export function LiveSidePanel({
 
           {/* Environments & Weather */}
           <div className="flex flex-col gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
               <strong className="flex items-center gap-1.5">
                 <CloudSnow size={14} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
                 <span>Clima &amp; Estados Ambientais</span>
               </strong>
               {isGm && (
-                <button
-                  type="button"
-                  onClick={() => setNewEnvOpen(true)}
-                  className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
-                  style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-                >
-                  + Ativar Clima
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      startNewPresetDraft();
+                      setPresetsModalOpen(true);
+                    }}
+                    className="px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <SlidersHorizontal size={12} aria-hidden="true" />
+                    <span>Presets &amp; Categorias</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!envPresetId && stage2.modifierPresets[0]) {
+                        setEnvPresetId(stage2.modifierPresets[0].id);
+                      }
+                      setNewEnvOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                    style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    + Ativar Clima
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1092,27 +1241,55 @@ export function LiveSidePanel({
                 .map((env) => (
                   <div
                     key={env.id}
-                    className="rounded-xl border p-3 flex items-center justify-between gap-2"
+                    className="rounded-xl border p-3 flex flex-col gap-1.5"
                     style={{
                       background: 'var(--accent-amber-soft)',
                       borderColor: 'var(--accent-amber)',
                     }}
                   >
-                    <div>
-                      <strong>{env.name}</strong>
-                      <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
-                        {env.description}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <strong>{env.name}</strong>
+                          {env.customCategoryLabel && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-bold border"
+                              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                            >
+                              {env.customCategoryLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                          {env.description}
+                        </div>
                       </div>
+                      {isGm && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleEnvironment(env.id, false)}
+                          className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer shrink-0"
+                          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                        >
+                          Encerrar
+                        </button>
+                      )}
                     </div>
-                    {isGm && (
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleEnvironment(env.id, false)}
-                        className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer shrink-0"
-                        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-                      >
-                        Encerrar
-                      </button>
+
+                    {env.bundledEffects && env.bundledEffects.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {env.bundledEffects.map((rule) => (
+                          <span
+                            key={rule.id}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-semibold border"
+                            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                          >
+                            {rule.triggerAfterSeconds <= 0
+                              ? `⚡ Imediato: ${rule.name}`
+                              : `⏱️ +${Math.round((rule.triggerAfterSeconds / 3600) * 10) / 10}h: ${rule.name}`}
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
                 ))
@@ -1134,11 +1311,25 @@ export function LiveSidePanel({
                   style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold truncate">
-                      {eff.name} {eff.targetName ? `• ${eff.targetName}` : ''}
+                    <div className="font-semibold truncate flex items-center gap-1.5">
+                      <span className="truncate">
+                        {eff.name} {eff.targetName ? `• ${eff.targetName}` : ''}
+                      </span>
+                      {eff.customCategoryLabel && (
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0"
+                          style={{ background: 'var(--bg-surface)', color: 'var(--accent-amber)' }}
+                        >
+                          {eff.customCategoryLabel}
+                        </span>
+                      )}
                     </div>
                     <div className="font-mono-tabular text-[11px]" style={{ color: 'var(--fg-muted)' }}>
                       {formatRemainingDuration(eff.remainingSeconds)}
+                      {eff.statModifiers.length > 0 &&
+                        ` • ${eff.statModifiers
+                          .map((m) => `${m.fieldKey} ${m.op === 'set' ? '=' : m.value >= 0 ? '+' : ''}${m.value}`)
+                          .join(', ')}`}
                     </div>
                   </div>
                   {isGm && (
@@ -1616,12 +1807,13 @@ export function LiveSidePanel({
         open={newEnvOpen}
         onClose={() => setNewEnvOpen(false)}
         title="Ativar Clima ou Estado Ambiental"
-        subtitle="Propaga efeitos às criaturas expostas, permitindo editar exceções individuais na ficha."
+        subtitle="Propaga efeitos imediatos e agenda condições progressivas de exposição (ex: Desidratação, Insolação)."
       >
         <form onSubmit={(e) => void handleActivateEnvironment(e)} className="flex flex-col gap-3 text-xs">
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Preset Ambiental</span>
             <select
+              name="presetId"
               value={envPresetId}
               onChange={(e) => setEnvPresetId(e.target.value)}
               className="px-3 py-2 rounded-xl border"
@@ -1629,31 +1821,690 @@ export function LiveSidePanel({
             >
               {stage2.modifierPresets.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.category})
+                  {p.name} ({p.customCategoryLabel ?? p.category})
                 </option>
               ))}
             </select>
           </label>
 
-          <label className="flex items-center gap-2 cursor-pointer">
+          {(() => {
+            const selectedPreset = stage2.modifierPresets.find((p) => p.id === envPresetId);
+            if (!selectedPreset) return null;
+            return (
+              <div
+                className="rounded-xl border p-3 flex flex-col gap-1.5"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div style={{ color: 'var(--fg-secondary)' }}>
+                  {selectedPreset.description || 'Sem descrição detalhada.'}
+                </div>
+                {selectedPreset.bundledEffects.length > 0 && (
+                  <div className="flex flex-col gap-1 pt-1">
+                    <strong className="text-[11px]">Cadeia de Efeitos (Imediatos &amp; Exposição):</strong>
+                    {selectedPreset.bundledEffects.map((rule) => (
+                      <div key={rule.id} className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                        •{' '}
+                        <strong>
+                          {rule.triggerAfterSeconds <= 0
+                            ? 'Ao ativar'
+                            : `Após ${Math.round((rule.triggerAfterSeconds / 3600) * 10) / 10}h`}
+                          :
+                        </strong>{' '}
+                        {rule.name}
+                        {rule.description ? ` — ${rule.description}` : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="flex items-center gap-2">
             <input
+              id="env-mandatory-check"
+              name="isMandatory"
               type="checkbox"
               checked={envMandatory}
               onChange={(e) => setEnvMandatory(e.target.checked)}
             />
-            <span>
-              Ambiente obrigatório (aplica cópia editável automaticamente em todos os PCs e NPCs)
-            </span>
-          </label>
+            <label htmlFor="env-mandatory-check" className="cursor-pointer">
+              Ambiente obrigatório (aplica cópia editável automaticamente nos personagens expostos)
+            </label>
+          </div>
 
-          <button
-            type="submit"
-            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
-            style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
-          >
-            Ativar na Cena
-          </button>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setNewEnvOpen(false);
+                const selectedPreset = stage2.modifierPresets.find((p) => p.id === envPresetId);
+                if (selectedPreset) loadPresetIntoEditor(selectedPreset);
+                else startNewPresetDraft();
+                setPresetsModalOpen(true);
+              }}
+              className="py-2 px-3 rounded-xl border font-semibold cursor-pointer"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              Criar / Editar Presets
+            </button>
+            <button
+              type="submit"
+              className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+              style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+            >
+              Ativar na Cena
+            </button>
+          </div>
         </form>
+      </LightDismissDialog>
+
+      {/* Modal: Custom Categories & Multi-Effect Climate/Condition Presets */}
+      <LightDismissDialog
+        open={presetsModalOpen}
+        onClose={() => setPresetsModalOpen(false)}
+        size="lg"
+        title="Editor de Climas, Condições & Categorias"
+        subtitle="Crie ou edite climas com múltiplos atributos imediatos e efeitos por tempo de exposição (ex: Calor -> Desidratação -> Insolação)."
+      >
+        <div className="flex flex-col gap-4 text-xs">
+          {/* Existing Presets Strip */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <strong className="font-semibold">Presets Disponíveis ({stage2.modifierPresets.length})</strong>
+              <button
+                type="button"
+                onClick={startNewPresetDraft}
+                className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                + Novo Preset em Branco
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 rounded-xl border" style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}>
+              {stage2.modifierPresets.map((p) => {
+                const isEditing = editingPresetId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border"
+                    style={{
+                      background: isEditing ? 'var(--accent-amber-soft)' : 'var(--bg-surface)',
+                      borderColor: isEditing ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => loadPresetIntoEditor(p)}
+                      className="font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil size={11} aria-hidden="true" />
+                      <span>{p.name}</span>
+                      {p.bundledEffects.length > 0 && (
+                        <span className="opacity-75">({p.bundledEffects.length} ef.)</span>
+                      )}
+                    </button>
+                    {!p.isSystemPreset && (
+                      <button
+                        type="button"
+                        aria-label={`Excluir preset ${p.name}`}
+                        onClick={() => void handleDeletePreset(p.id)}
+                        className="p-0.5 rounded cursor-pointer"
+                        style={{ color: 'var(--status-err)' }}
+                      >
+                        <Trash2 size={11} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Preset Form */}
+          <form
+            onSubmit={(e) => void handleSavePreset(e)}
+            className="rounded-xl border p-3.5 flex flex-col gap-3"
+            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="font-bold text-sm" style={{ color: 'var(--accent-amber)' }}>
+              {editingPresetId ? `Editando Preset: ${prName}` : 'Novo Preset Ambiental / Condição'}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="pr-name-input" className="font-semibold">
+                  Nome do Clima / Preset *
+                </label>
+                <input
+                  id="pr-name-input"
+                  name="presetName"
+                  required
+                  placeholder="Ex: Clima Árido ou Tempestade de Areia"
+                  value={prName}
+                  onChange={(e) => setPrName(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="pr-cat-select" className="font-semibold">
+                  Tipo Base
+                </label>
+                <select
+                  id="pr-cat-select"
+                  name="presetCategory"
+                  value={prCategory}
+                  onChange={(e) => setPrCategory(e.target.value as ModifierPresetRecord['category'])}
+                  className="px-2.5 py-1.5 rounded-lg border"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <option value="weather">Clima (Weather)</option>
+                  <option value="terrain">Terreno / Bioma</option>
+                  <option value="debuff">Penalidade / Debuff</option>
+                  <option value="buff">Bônus / Buff</option>
+                  <option value="status">Condição / Status</option>
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="pr-custom-cat" className="font-semibold">
+                  Categoria Customizada
+                </label>
+                <input
+                  id="pr-custom-cat"
+                  name="customCategoryLabel"
+                  list="custom-env-categories-list"
+                  placeholder="Ex: Clima Árido, Radiação..."
+                  value={prCustomCatLabel}
+                  onChange={(e) => setPrCustomCatLabel(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                />
+                <datalist id="custom-env-categories-list">
+                  {(stage2.customCategories ?? [])
+                    .filter((c) => c.domain === 'environment' || c.domain === 'preset')
+                    .map((c) => (
+                      <option key={c.id} value={c.name} />
+                    ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="pr-desc-input" className="font-semibold">
+                Descrição Geral
+              </label>
+              <input
+                id="pr-desc-input"
+                name="description"
+                placeholder="Descreva os impactos narrativos e mecânicos deste clima..."
+                value={prDescription}
+                onChange={(e) => setPrDescription(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+              />
+            </div>
+
+            {/* Multi-Effect & Progressive Exposure Rules */}
+            <fieldset
+              className="rounded-xl border p-3 flex flex-col gap-2.5"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <legend className="px-1.5 font-bold">
+                Efeitos Vinculados (Imediatos &amp; Por Tempo de Exposição)
+              </legend>
+
+              {prBundled.length === 0 ? (
+                <div style={{ color: 'var(--fg-muted)' }}>
+                  Nenhum sub-efeito configurado. Adicione efeitos imediatos (0h) ou progressivos (ex: Desidratação após 2h, Insolação após 4h).
+                </div>
+              ) : (
+                prBundled.map((rule, rIdx) => (
+                  <div
+                    key={rule.id}
+                    className="rounded-xl border p-2.5 flex flex-col gap-2"
+                    style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                      <div className="sm:col-span-5 flex flex-col gap-1">
+                        <label className="font-semibold text-[11px]">
+                          Nome do Efeito #{rIdx + 1}
+                        </label>
+                        <input
+                          required
+                          placeholder="Ex: Insolação ou Desidratação"
+                          value={rule.name}
+                          onChange={(e) =>
+                            setPrBundled((prev) =>
+                              prev.map((item, i) =>
+                                i === rIdx ? { ...item, name: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="px-2 py-1.5 rounded-lg border"
+                          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3 flex flex-col gap-1">
+                        <label className="font-semibold text-[11px]">
+                          Quando Ativa (Horas)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          value={+(rule.triggerAfterSeconds / 3600).toFixed(2)}
+                          onChange={(e) => {
+                            const hours = Math.max(0, Number(e.target.value) || 0);
+                            setPrBundled((prev) =>
+                              prev.map((item, i) =>
+                                i === rIdx
+                                  ? { ...item, triggerAfterSeconds: Math.round(hours * 3600) }
+                                  : item
+                              )
+                            );
+                          }}
+                          className="px-2 py-1.5 rounded-lg border font-mono-tabular"
+                          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3 flex flex-col gap-1">
+                        <label className="font-semibold text-[11px]">
+                          Natureza
+                        </label>
+                        <select
+                          value={rule.effectCategory}
+                          onChange={(e) =>
+                            setPrBundled((prev) =>
+                              prev.map((item, i) =>
+                                i === rIdx
+                                  ? {
+                                      ...item,
+                                      effectCategory:
+                                        e.target.value as BundledEffectRule['effectCategory'],
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="px-2 py-1.5 rounded-lg border"
+                          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          <option value="weather">Clima</option>
+                          <option value="condition">Condição</option>
+                          <option value="debuff">Debuff</option>
+                          <option value="buff">Buff</option>
+                          <option value="terrain">Terreno</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          aria-label={`Remover efeito ${rule.name}`}
+                          onClick={() =>
+                            setPrBundled((prev) => prev.filter((_, i) => i !== rIdx))
+                          }
+                          className="p-1.5 rounded-lg border cursor-pointer"
+                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      placeholder="Descrição curta deste efeito (ex: Sede severa reduz vigor e percepção)"
+                      value={rule.description}
+                      onChange={(e) =>
+                        setPrBundled((prev) =>
+                          prev.map((item, i) =>
+                            i === rIdx ? { ...item, description: e.target.value } : item
+                          )
+                        )
+                      }
+                      className="px-2 py-1 rounded-lg border text-[11px]"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    />
+
+                    {/* Multiple Stat Modifiers per Effect */}
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                          Atributos Modificados ({rule.statModifiers.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const defaultKey = workspace.sheetFields[0]?.fieldKey ?? 'con';
+                            setPrBundled((prev) =>
+                              prev.map((item, i) =>
+                                i === rIdx
+                                  ? {
+                                      ...item,
+                                      statModifiers: [
+                                        ...item.statModifiers,
+                                        { fieldKey: defaultKey, op: 'add', value: -2 },
+                                      ],
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                          className="px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer"
+                          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          + Atributo
+                        </button>
+                      </div>
+
+                      {rule.statModifiers.map((sm, smIdx) => (
+                        <div key={smIdx} className="flex items-center gap-1.5">
+                          <input
+                            list="adventure-sheet-field-keys"
+                            value={sm.fieldKey}
+                            autoCorrect="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            placeholder="Atributo (ex: con, for, mov)"
+                            onChange={(e) =>
+                              setPrBundled((prev) =>
+                                prev.map((item, i) =>
+                                  i === rIdx
+                                    ? {
+                                        ...item,
+                                        statModifiers: item.statModifiers.map((m, j) =>
+                                          j === smIdx ? { ...m, fieldKey: e.target.value } : m
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="flex-1 px-2 py-1 rounded border font-mono-tabular"
+                            style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                          />
+                          <select
+                            aria-label="Operação do modificador"
+                            value={sm.op}
+                            onChange={(e) =>
+                              setPrBundled((prev) =>
+                                prev.map((item, i) =>
+                                  i === rIdx
+                                    ? {
+                                        ...item,
+                                        statModifiers: item.statModifiers.map((m, j) =>
+                                          j === smIdx
+                                            ? { ...m, op: e.target.value as 'add' | 'set' }
+                                            : m
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="px-2 py-1 rounded border"
+                            style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                          >
+                            <option value="add">Somar (+/-)</option>
+                            <option value="set">Fixar (=)</option>
+                          </select>
+                          <input
+                            type="number"
+                            step={0.5}
+                            aria-label="Valor do modificador"
+                            value={sm.value}
+                            onChange={(e) =>
+                              setPrBundled((prev) =>
+                                prev.map((item, i) =>
+                                  i === rIdx
+                                    ? {
+                                        ...item,
+                                        statModifiers: item.statModifiers.map((m, j) =>
+                                          j === smIdx
+                                            ? { ...m, value: Number(e.target.value) || 0 }
+                                            : m
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="w-20 px-2 py-1 rounded border font-mono-tabular text-center"
+                            style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                          />
+                          <button
+                            type="button"
+                            aria-label="Remover modificador de atributo"
+                            onClick={() =>
+                              setPrBundled((prev) =>
+                                prev.map((item, i) =>
+                                  i === rIdx
+                                    ? {
+                                        ...item,
+                                        statModifiers: item.statModifiers.filter(
+                                          (_, j) => j !== smIdx
+                                        ),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            className="p-1 rounded cursor-pointer"
+                            style={{ color: 'var(--status-err)' }}
+                          >
+                            <XCircle size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {/* Action Modifiers Quick Inputs */}
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 pt-1">
+                        {(Object.keys(CATEGORY_LABELS) as ActionCategory[]).map((catKey) => (
+                          <label key={catKey} className="flex flex-col gap-0.5 text-[10px]">
+                            <span className="truncate" style={{ color: 'var(--fg-muted)' }}>
+                              {CATEGORY_LABELS[catKey]}
+                            </span>
+                            <input
+                              type="number"
+                              value={rule.actionModifiers[catKey] ?? 0}
+                              onChange={(e) => {
+                                const val = Number(e.target.value) || 0;
+                                setPrBundled((prev) =>
+                                  prev.map((item, i) => {
+                                    if (i !== rIdx) return item;
+                                    const nextActs = { ...item.actionModifiers };
+                                    if (val === 0) delete nextActs[catKey];
+                                    else nextActs[catKey] = val;
+                                    return { ...item, actionModifiers: nextActs };
+                                  })
+                                );
+                              }}
+                              className="px-1.5 py-0.5 rounded border font-mono-tabular text-center"
+                              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+
+              <datalist id="adventure-sheet-field-keys">
+                {workspace.sheetFields.map((f) => (
+                  <option key={f.id} value={f.fieldKey}>
+                    {f.label}
+                  </option>
+                ))}
+              </datalist>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setPrBundled((prev) => [
+                    ...prev,
+                    {
+                      id: `rule_${Date.now()}_${prev.length}`,
+                      name: prev.length === 0 ? 'Efeito Imediato' : 'Efeito de Exposição',
+                      effectCategory: 'condition',
+                      customCategoryLabel: prCustomCatLabel.trim() || null,
+                      description: '',
+                      triggerAfterSeconds: prev.length === 0 ? 0 : 7200,
+                      statModifiers: [],
+                      actionModifiers: {},
+                    },
+                  ])
+                }
+                className="py-1.5 px-3 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-strong)' }}
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>Adicionar Sub-Efeito (Imediato ou Após X Horas)</span>
+              </button>
+            </fieldset>
+
+            {!editingPresetId && (
+              <div className="flex items-center gap-2">
+                <input
+                  id="pr-global-check"
+                  type="checkbox"
+                  checked={prGlobal}
+                  onChange={(e) => setPrGlobal(e.target.checked)}
+                />
+                <label htmlFor="pr-global-check" className="cursor-pointer">
+                  Disponibilizar este preset em todas as campanhas/aventuras
+                </label>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                disabled={prSaving}
+                className="py-2 px-4 rounded-xl font-bold cursor-pointer"
+                style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+              >
+                {prSaving
+                  ? 'Salvando...'
+                  : editingPresetId
+                    ? 'Salvar Alterações no Preset'
+                    : 'Criar Novo Preset'}
+              </button>
+            </div>
+          </form>
+
+          {/* Custom Categories Disclosure */}
+          <details
+            className="rounded-xl border p-3"
+            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <summary className="font-bold cursor-pointer">
+              Gerenciar Categorias Livres (Climas, Condições e Classes •{' '}
+              {(stage2.customCategories ?? []).length})
+            </summary>
+
+            <div className="pt-3 flex flex-col gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                {(stage2.customCategories ?? []).map((cat) => (
+                  <span
+                    key={cat.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-semibold"
+                    style={{
+                      background: 'var(--bg-surface)',
+                      borderColor: cat.color || 'var(--border-subtle)',
+                    }}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full inline-block"
+                      style={{ background: cat.color }}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {cat.name}{' '}
+                      <span className="opacity-60 text-[10px]">
+                        ({cat.domain === 'class' ? 'Classe' : cat.domain === 'environment' ? 'Ambiente' : 'Condição'})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remover categoria ${cat.name}`}
+                      onClick={() => void handleDeleteCategory(cat.id)}
+                      className="cursor-pointer"
+                      style={{ color: 'var(--status-err)' }}
+                    >
+                      <XCircle size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              <form onSubmit={(e) => void handleCreateCategory(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                <div className="sm:col-span-3 flex flex-col gap-1">
+                  <label htmlFor="cat-domain-sel" className="font-semibold">
+                    Domínio
+                  </label>
+                  <select
+                    id="cat-domain-sel"
+                    value={catDomain}
+                    onChange={(e) =>
+                      setCatDomain(e.target.value as 'environment' | 'preset' | 'class')
+                    }
+                    className="px-2 py-1.5 rounded-lg border"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <option value="environment">Clima / Ambiente</option>
+                    <option value="preset">Condição / Efeito</option>
+                    <option value="class">Classe / Arquétipo</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-4 flex flex-col gap-1">
+                  <label htmlFor="cat-name-in" className="font-semibold">
+                    Nome da Categoria *
+                  </label>
+                  <input
+                    id="cat-name-in"
+                    required
+                    placeholder="Ex: Psíquico, Radiação, Artífice..."
+                    value={catName}
+                    onChange={(e) => setCatName(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg border"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  />
+                </div>
+
+                <div className="sm:col-span-2 flex flex-col gap-1">
+                  <label htmlFor="cat-color-in" className="font-semibold">
+                    Cor
+                  </label>
+                  <input
+                    id="cat-color-in"
+                    type="color"
+                    value={catColor}
+                    onChange={(e) => setCatColor(e.target.value)}
+                    className="h-8 w-full rounded-lg border cursor-pointer"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <button
+                    type="submit"
+                    className="w-full py-1.5 px-3 rounded-lg font-bold cursor-pointer"
+                    style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+                  >
+                    + Criar Categoria
+                  </button>
+                </div>
+              </form>
+            </div>
+          </details>
+        </div>
       </LightDismissDialog>
     </aside>
   );

@@ -36,6 +36,8 @@ export interface MapRecord {
   createdAt: string;
 }
 
+export type TerrainDifficultyLevel = -1 | 0 | 1 | 2;
+
 export interface MapCellOverrideRecord {
   id: string;
   mapId: string;
@@ -43,9 +45,30 @@ export interface MapCellOverrideRecord {
   cellY: number;
   isBlocked: boolean;
   blocksLight: boolean;
+  movementCostLevel: TerrainDifficultyLevel;
+  customCostMultiplier: number | null;
   environmentStateId: string | null;
   environmentName: string | null;
   notes: string | null;
+}
+
+export interface MapRoomPoint {
+  x: number;
+  y: number;
+}
+
+export interface MapRoomRecord {
+  id: string;
+  mapId: string;
+  adventureId: string;
+  name: string;
+  description: string;
+  color: string;
+  polygonPoints: MapRoomPoint[];
+  environmentStateId: string | null;
+  environmentName?: string | null;
+  visibilityScope: VisibilityScope;
+  createdAt: string;
 }
 
 export interface MapPinViewRecord {
@@ -102,6 +125,9 @@ export interface MapTokenRecord {
   riderTokenIds: string[];
   isHidden: boolean;
   elevation: number;
+  currentRoomId?: string | null;
+  currentRoomName?: string | null;
+  currentRoomColor?: string | null;
 }
 
 export interface MapWallRecord {
@@ -116,6 +142,30 @@ export interface MapWallRecord {
   blocksMovement: boolean;
   isDoor: boolean;
   isOpen: boolean;
+  movementPenaltyMeters: number;
+}
+
+export interface MapVehicleTokenRecord {
+  id: string;
+  mapId: string;
+  vehicleId: string;
+  vehicleName: string;
+  vehicleKind: 'wagon' | 'carriage' | 'boat' | 'ship' | 'train' | 'siege_other';
+  propulsionType: 'draft' | 'sail_row' | 'steam_engine' | 'mechanical_magic';
+  imageUrl: string | null;
+  hullHpCurrent: number;
+  hullHpMax: number;
+  effectiveMovementMeters: number;
+  canMoveUnderOwnOrDraftPower: boolean;
+  helmUserId: string | null;
+  pullerCreatureIds: string[];
+  passengerCreatureIds: string[];
+  xCell: number;
+  yCell: number;
+  sizeFootprint: number;
+  isHidden: boolean;
+  currentRoomId?: string | null;
+  currentRoomName?: string | null;
 }
 
 export interface MapLightSourceRecord {
@@ -160,6 +210,8 @@ export interface Stage3SupplementPayload {
   maps: MapRecord[];
   activeSceneMapId: string | null;
   pins: MapPinViewRecord[];
+  roomsByMap?: Record<string, MapRoomRecord[]>;
+  vehiclesByMap?: Record<string, MapVehicleTokenRecord[]>;
   cellOverridesByMap: Record<string, MapCellOverrideRecord[]>;
   wallsByMap: Record<string, MapWallRecord[]>;
   tokensByMap: Record<string, MapTokenRecord[]>;

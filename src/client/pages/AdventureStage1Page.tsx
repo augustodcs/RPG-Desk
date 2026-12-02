@@ -38,14 +38,16 @@ import { LiveSidePanel } from '../components/adventure/LiveSidePanel.tsx';
 import { MapWorkspacePanel } from '../components/adventure/MapWorkspacePanel.tsx';
 import { MuralAndChroniclePanel } from '../components/adventure/MuralAndChroniclePanel.tsx';
 import { TurnConferenceModal } from '../components/adventure/TurnConferenceModal.tsx';
+import { VehiclesPanel } from '../components/adventure/VehiclesPanel.tsx';
 import { LightDismissDialog } from '../components/LightDismissDialog.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiFetch, uploadMediaFile } from '../lib/api.ts';
 
-type CenterMode = 'map' | 'sheets' | 'mural' | 'chronicle' | 'containers';
+type CenterMode = 'map' | 'sheets' | 'vehicles' | 'mural' | 'chronicle' | 'containers';
 type MobileMode =
   | 'map'
   | 'sheet'
+  | 'vehicles'
   | 'dice'
   | 'interactions'
   | 'turns_weather'
@@ -123,6 +125,7 @@ export function AdventureStage1Page() {
   const [toCreatureId, setToCreatureId] = useState('');
   const [toPinId, setToPinId] = useState('');
   const [transferNotes, setTransferNotes] = useState('');
+  const [transferError, setTransferError] = useState<string | null>(null);
 
   const [historyItem, setHistoryItem] = useState<ItemRecord | null>(null);
   const [historyRecords, setHistoryRecords] = useState<ItemHistoryRecord[]>([]);
@@ -219,6 +222,26 @@ export function AdventureStage1Page() {
     () => workspace?.creatures.find((c) => c.id === selectedCreatureId) ?? null,
     [workspace, selectedCreatureId]
   );
+
+  const currentRoomByCreatureId = useMemo(() => {
+    const map = new Map<string, { name: string; color: string }>();
+    if (!stage3) return map;
+    const mapOrder = [
+      ...(stage3.activeSceneMapId ? [stage3.activeSceneMapId] : []),
+      ...stage3.maps.map((m) => m.id).filter((id) => id !== stage3.activeSceneMapId),
+    ];
+    for (const mid of mapOrder) {
+      for (const tok of stage3.tokensByMap[mid] ?? []) {
+        if (tok.currentRoomName && !map.has(tok.creatureId)) {
+          map.set(tok.creatureId, {
+            name: tok.currentRoomName,
+            color: tok.currentRoomColor ?? '#d97706',
+          });
+        }
+      }
+    }
+    return map;
+  }, [stage3]);
 
   async function handleChangeClockScale(nextScale: ClockScale) {
     if (!adventureId) return;
@@ -346,6 +369,7 @@ export function AdventureStage1Page() {
   }
 
   function openTransferModal(item: ItemRecord) {
+    setTransferError(null);
     setTransferItem(item);
     setToType('creature');
     setToCreatureId(
@@ -360,17 +384,24 @@ export function AdventureStage1Page() {
   async function handleConfirmTransfer(e: React.FormEvent) {
     e.preventDefault();
     if (!transferItem) return;
-    await apiFetch(`/api/items/${transferItem.id}/transfer`, {
-      method: 'POST',
-      json: {
-        toContainerType: toType,
-        toCreatureId: toType === 'creature' ? toCreatureId : null,
-        toPinId: toType === 'map_pin' ? toPinId : null,
-        notes: transferNotes || undefined,
-      },
-    });
-    setTransferItem(null);
-    await loadAll();
+    setTransferError(null);
+    try {
+      await apiFetch(`/api/items/${transferItem.id}/transfer`, {
+        method: 'POST',
+        json: {
+          toContainerType: toType,
+          toCreatureId: toType === 'creature' ? toCreatureId : null,
+          toPinId: toType === 'map_pin' ? toPinId : null,
+          notes: transferNotes || undefined,
+        },
+      });
+      setTransferItem(null);
+      await loadAll();
+    } catch (err) {
+      setTransferError(
+        err instanceof Error ? err.message : 'Erro ao mover item (verifique capacidade de carga).'
+      );
+    }
   }
 
   async function openHistoryModal(item: ItemRecord) {
@@ -783,6 +814,7 @@ export function AdventureStage1Page() {
               [
                 { id: 'map', label: `Mapa (${stage3.maps.length})` },
                 { id: 'sheet', label: 'Ficha' },
+                { id: 'vehicles', label: `Veículos (${(workspace.vehicles ?? []).length})` },
                 { id: 'dice', label: `Dados (${stage2.rollRequests.length})` },
                 { id: 'interactions', label: 'NPCs & Troca' },
                 { id: 'turns_weather', label: 'Turnos/Clima' },
@@ -834,6 +866,7 @@ export function AdventureStage1Page() {
                   workspace={workspace}
                   stage2={stage2}
                   creature={activeCreature}
+                  currentRoomName={currentRoomByCreatureId.get(activeCreature.id)?.name ?? null}
                   currentUserId={user?.id ?? ''}
                   onRefresh={loadAll}
                   onSelectCreature={(cid) => {
@@ -849,6 +882,17 @@ export function AdventureStage1Page() {
                   Crie uma ficha para começar.
                 </div>
               ))}
+
+            {mobileMode === 'vehicles' && (
+              <VehiclesPanel
+                workspace={workspace}
+                currentUserId={user?.id ?? ''}
+                onRefresh={loadAll}
+                onOpenNewItemInCargo={(pinId) => openNewItemModal('map_pin', pinId)}
+                onOpenTransferModal={openTransferModal}
+                onOpenHistoryModal={(it) => void openHistoryModal(it)}
+              />
+            )}
 
             {(mobileMode === 'dice' ||
               mobileMode === 'interactions' ||
@@ -891,30 +935,46 @@ export function AdventureStage1Page() {
                 className="rounded-2xl border p-4 flex flex-col gap-3 text-xs"
                 style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
               >
-                {workspace.creatures.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCreatureId(c.id);
-                      setMobileMode('sheet');
-                    }}
-                    className="p-3 rounded-xl border text-left flex items-center justify-between cursor-pointer"
-                    style={{
-                      background:
-                        c.id === selectedCreatureId
-                          ? 'var(--accent-amber-soft)'
-                          : 'var(--bg-elevated)',
-                      borderColor:
-                        c.id === selectedCreatureId
-                          ? 'var(--accent-amber)'
-                          : 'var(--border-subtle)',
-                    }}
-                  >
-                    <strong>{c.name}</strong>
-                    <span style={{ color: 'var(--fg-muted)' }}>{c.kind}</span>
-                  </button>
-                ))}
+                {workspace.creatures.map((c) => {
+                  const rm = currentRoomByCreatureId.get(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCreatureId(c.id);
+                        setMobileMode('sheet');
+                      }}
+                      className="p-3 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer"
+                      style={{
+                        background:
+                          c.id === selectedCreatureId
+                            ? 'var(--accent-amber-soft)'
+                            : 'var(--bg-elevated)',
+                        borderColor:
+                          c.id === selectedCreatureId
+                            ? 'var(--accent-amber)'
+                            : 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong>{c.name}</strong>
+                        {rm && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                            style={{
+                              background: 'var(--bg-surface)',
+                              border: `1px solid ${rm.color}`,
+                            }}
+                          >
+                            🏛️ {rm.name}
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ color: 'var(--fg-muted)' }}>{c.kind}</span>
+                    </button>
+                  );
+                })}
               </section>
             )}
           </div>
@@ -944,6 +1004,15 @@ export function AdventureStage1Page() {
               className="rpg-tab"
             >
               <span>Fichas, Bestiário &amp; Lembranças</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={centerMode === 'vehicles'}
+              onClick={() => setCenterMode('vehicles')}
+              className="rpg-tab"
+            >
+              <span>Veículos ({(workspace.vehicles ?? []).length})</span>
             </button>
             <button
               type="button"
@@ -1030,24 +1099,41 @@ export function AdventureStage1Page() {
                   })}
                 </div>
 
-                <select
-                  value={activeCreature?.id ?? ''}
-                  onChange={(e) => setSelectedCreatureId(e.target.value)}
-                  aria-label="Selecionar criatura ativa"
-                  className="px-3 py-1.5 rounded-xl border font-bold min-w-56"
-                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-strong)' }}
-                >
-                  {filteredCreatures.length === 0 ? (
-                    <option value="">Nenhuma ficha neste filtro</option>
-                  ) : (
-                    filteredCreatures.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.kind.toUpperCase()}
-                        {c.visibilityScope === 'gm_only' ? ' • GM' : ''})
-                      </option>
-                    ))
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeCreature && currentRoomByCreatureId.get(activeCreature.id) && (
+                    <span
+                      className="px-2.5 py-1 rounded-full font-bold"
+                      style={{
+                        background: 'var(--accent-amber-soft)',
+                        border: `1px solid ${currentRoomByCreatureId.get(activeCreature.id)!.color}`,
+                      }}
+                    >
+                      🏛️ {currentRoomByCreatureId.get(activeCreature.id)!.name}
+                    </span>
                   )}
-                </select>
+                  <select
+                    value={activeCreature?.id ?? ''}
+                    onChange={(e) => setSelectedCreatureId(e.target.value)}
+                    aria-label="Selecionar criatura ativa"
+                    className="px-3 py-1.5 rounded-xl border font-bold min-w-56"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-strong)' }}
+                  >
+                    {filteredCreatures.length === 0 ? (
+                      <option value="">Nenhuma ficha neste filtro</option>
+                    ) : (
+                      filteredCreatures.map((c) => {
+                        const rm = currentRoomByCreatureId.get(c.id);
+                        return (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.kind.toUpperCase()}
+                            {rm ? ` • 🏛️ ${rm.name}` : ''}
+                            {c.visibilityScope === 'gm_only' ? ' • GM' : ''})
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                </div>
               </div>
 
               {activeCreature ? (
@@ -1055,6 +1141,7 @@ export function AdventureStage1Page() {
                   workspace={workspace}
                   stage2={stage2}
                   creature={activeCreature}
+                  currentRoomName={currentRoomByCreatureId.get(activeCreature.id)?.name ?? null}
                   currentUserId={user?.id ?? ''}
                   onRefresh={loadAll}
                   onSelectCreature={(cid) => setSelectedCreatureId(cid)}
@@ -1072,6 +1159,17 @@ export function AdventureStage1Page() {
                 </div>
               )}
             </div>
+          )}
+
+          {centerMode === 'vehicles' && (
+            <VehiclesPanel
+              workspace={workspace}
+              currentUserId={user?.id ?? ''}
+              onRefresh={loadAll}
+              onOpenNewItemInCargo={(pinId) => openNewItemModal('map_pin', pinId)}
+              onOpenTransferModal={openTransferModal}
+              onOpenHistoryModal={(it) => void openHistoryModal(it)}
+            />
           )}
 
           {centerMode === 'mural' && (
@@ -1381,7 +1479,7 @@ export function AdventureStage1Page() {
               style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
             >
               <option value="creature">Inventário de Criatura / Montaria</option>
-              <option value="map_pin">Largar em Baú / Local</option>
+              <option value="map_pin">Largar em Baú / Bagageiro de Veículo</option>
               <option value="lost_destroyed">Perdido / Destruído</option>
             </select>
           </label>
@@ -1423,6 +1521,12 @@ export function AdventureStage1Page() {
             className="px-3 py-2 rounded-xl border"
             style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
           />
+
+          {transferError && (
+            <div role="alert" className="font-semibold" style={{ color: 'var(--status-err)' }}>
+              {transferError}
+            </div>
+          )}
 
           <button
             type="submit"

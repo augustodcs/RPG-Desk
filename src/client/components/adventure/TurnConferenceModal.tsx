@@ -181,22 +181,36 @@ export function TurnConferenceModal({
               </div>
             </div>
 
-            {/* 2. Expiring Effects, Lights & Decaying Memories */}
+            {/* 2. Expiring Effects, Progressive Exposure, Lights & Decaying Memories */}
             <div className="flex flex-col gap-1.5">
               <strong className="font-semibold">
-                2. Efeitos, Tochas, Vínculos e Lembranças Afetados
+                2. Efeitos, Exposição Climática, Tochas e Lembranças Afetados
               </strong>
               <div
                 className="rounded-xl border p-3 flex flex-col gap-1.5"
                 style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
               >
                 {preview.expiringEffects.length === 0 &&
+                (preview.triggeredExposureEffects?.length ?? 0) === 0 &&
                 preview.decayingMemories.length === 0 ? (
                   <span style={{ color: 'var(--fg-muted)' }}>
-                    Nenhum efeito expira nem lembrança perde nitidez neste avanço.
+                    Nenhum efeito expira, agrava por exposição ou decai neste avanço.
                   </span>
                 ) : (
                   <>
+                    {(preview.triggeredExposureEffects ?? []).map((trig) => (
+                      <div
+                        key={`${trig.environmentId}-${trig.effectRuleId}`}
+                        className="flex items-center gap-2 font-semibold"
+                        style={{ color: 'var(--accent-amber)' }}
+                      >
+                        <AlertTriangle size={14} aria-hidden="true" />
+                        <span>
+                          Exposição ({trig.environmentName} • {trig.exposedHoursLabel}): aplica{' '}
+                          <strong>{trig.effectName}</strong> em {trig.affectedCount} criatura(s)!
+                        </span>
+                      </div>
+                    ))}
                     {preview.expiringEffects.map((eff) => (
                       <div
                         key={eff.id}

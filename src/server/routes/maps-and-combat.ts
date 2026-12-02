@@ -9,9 +9,11 @@ import { rollUniformDie } from '../../shared/engine/dice.js';
 import {
   carveOpeningInCollinearWalls,
   computeVisibilityGrid,
+  defaultWallMovementPenaltyMeters,
   getOccupiedGridCells,
   isMacroPointRevealed,
   isTokenCurrentlyVisible,
+  resolvePointRoom,
   sizeCategoryToFootprint,
   tokensCollide,
   validateTacticalMove,
@@ -26,6 +28,8 @@ import type {
   CreatureSizeCategory,
   LightSourceConfig,
   SheetFieldValueJson,
+  VehicleKind,
+  VehiclePropulsionType,
 } from '../../shared/etapa1-types.js';
 import type { StatModifierRule } from '../../shared/etapa2-types.js';
 import type {
@@ -37,12 +41,16 @@ import type {
   MapPinType,
   MapPinViewRecord,
   MapRecord,
+  MapRoomPoint,
+  MapRoomRecord,
   MapTokenRecord,
   MapType,
+  MapVehicleTokenRecord,
   MapWallKind,
   MapWallRecord,
   OccupationMode,
   Stage3SupplementPayload,
+  TerrainDifficultyLevel,
   TurnParticipantRecord,
   TurnTrackerRecord,
 } from '../../shared/etapa3-types.js';
@@ -62,6 +70,8 @@ interface EnrichedCreatureCombatMeta {
   hpCurrent: number | null;
   hpMax: number | null;
   dexScore: number;
+  initiativeBonus: number;
+  hasExplicitInitiativeStat: boolean;
   isMovementLocked: boolean;
   movementLockTitle: string | null;
   carryingLitTorch: boolean;
@@ -75,7 +85,7 @@ function buildCreatureCombatMetaMap(
 ): Map<string, EnrichedCreatureCombatMeta> {
   const fields = db.sqlite
     .prepare(
-      'SELECT id, field_key, field_type, default_value, is_movement_stat, is_hp_stat FROM adventure_sheet_fields WHERE adventure_id = ?'
+      'SELECT id, field_key, field_type, default_value, is_movement_stat, is_hp_stat, is_initiative_stat FROM adventure_sheet_fields WHERE adventure_id = ?'
     )
     .all(adventureId) as Array<{
     id: string;
@@ -84,6 +94,7 @@ function buildCreatureCombatMetaMap(
     default_value: string;
     is_movement_stat: number;
     is_hp_stat: number;
+    is_initiative_stat: number;
   }>;
 
   const movField =
@@ -92,6 +103,7 @@ function buildCreatureCombatMetaMap(
   const hpField =
     fields.find((f) => Boolean(f.is_hp_stat)) ??
     fields.find((f) => f.field_key.toLowerCase() === 'pv');
+  const initField = fields.find((f) => Boolean(f.is_initiative_stat));
   const dexField = fields.find((f) => f.field_key.toLowerCase() === 'des');
 
   const creatures = db.sqlite
@@ -203,6 +215,15 @@ function buildCreatureCombatMetaMap(
       if ('value' in dv) dexScore = Number(dv.value) || 10;
     }
 
+    let initiativeBonus = Math.floor((dexScore - 10) / 2);
+    let hasExplicitInitiativeStat = false;
+    if (initField) {
+      hasExplicitInitiativeStat = true;
+      const iv = cVals?.get(initField.id) ?? (JSON.parse(initField.default_value) as SheetFieldValueJson);
+      if ('value' in iv) initiativeBonus = Number(iv.value) || 0;
+      else if ('cached_value' in iv) initiativeBonus = Number(iv.cached_value) || 0;
+    }
+
     const lockTitle = lockByCreature.get(c.id) ?? null;
     const torch = torchByCreature.get(c.id);
 
@@ -211,6 +232,8 @@ function buildCreatureCombatMetaMap(
       hpCurrent,
       hpMax,
       dexScore,
+      initiativeBonus,
+      hasExplicitInitiativeStat,
       isMovementLocked: Boolean(lockTitle),
       movementLockTitle: lockTitle,
       carryingLitTorch: Boolean(torch),
@@ -272,7 +295,8 @@ export function registerMapsAndCombatRoutes(
 
   function loadMapGeometryBundle(
     mapRow: Record<string, unknown>,
-    combatMeta: Map<string, EnrichedCreatureCombatMeta>
+    combatMeta: Map<string, EnrichedCreatureCombatMeta>,
+    viewerIsGm = true
   ) {
     const mapId = String(mapRow.id);
     const metersPerCell = Math.max(0.5, Number(mapRow.meters_per_cell ?? 1.5));
@@ -286,17 +310,28 @@ export function registerMapsAndCombatRoutes(
       )
       .all(mapId) as Array<Record<string, unknown>>;
 
-    const cellOverrides: MapCellOverrideRecord[] = cellRows.map((c) => ({
-      id: String(c.id),
-      mapId,
-      cellX: Number(c.cell_x),
-      cellY: Number(c.cell_y),
-      isBlocked: Boolean(c.is_blocked),
-      blocksLight: Boolean(c.blocks_light),
-      environmentStateId: c.environment_state_id ? String(c.environment_state_id) : null,
-      environmentName: c.env_name ? String(c.env_name) : null,
-      notes: c.notes ? String(c.notes) : null,
-    }));
+    const cellOverrides: MapCellOverrideRecord[] = cellRows.map((c) => {
+      const rawLevel = Number(c.movement_cost_level ?? 0);
+      const movementCostLevel = (
+        [-1, 0, 1, 2].includes(rawLevel) ? rawLevel : 0
+      ) as TerrainDifficultyLevel;
+      return {
+        id: String(c.id),
+        mapId,
+        cellX: Number(c.cell_x),
+        cellY: Number(c.cell_y),
+        isBlocked: Boolean(c.is_blocked),
+        blocksLight: Boolean(c.blocks_light),
+        movementCostLevel,
+        customCostMultiplier:
+          c.custom_cost_multiplier !== null && c.custom_cost_multiplier !== undefined
+            ? Number(c.custom_cost_multiplier)
+            : null,
+        environmentStateId: c.environment_state_id ? String(c.environment_state_id) : null,
+        environmentName: c.env_name ? String(c.env_name) : null,
+        notes: c.notes ? String(c.notes) : null,
+      };
+    });
 
     const wallRows = db.sqlite
       .prepare('SELECT * FROM map_walls WHERE map_id = ? ORDER BY created_at ASC')
@@ -308,6 +343,10 @@ export function registerMapsAndCombatRoutes(
       const wallKind = (
         ['wall', 'passable_wall', 'door', 'window'].includes(rawKind) ? rawKind : 'wall'
       ) as MapWallKind;
+      const rawPen =
+        w.movement_penalty_meters !== null && w.movement_penalty_meters !== undefined
+          ? Number(w.movement_penalty_meters)
+          : defaultWallMovementPenaltyMeters(wallKind);
       return {
         id: String(w.id),
         mapId,
@@ -320,8 +359,37 @@ export function registerMapsAndCombatRoutes(
         blocksMovement: Boolean(w.blocks_movement),
         isDoor: isDoor || wallKind === 'door',
         isOpen: Boolean(w.is_open),
+        movementPenaltyMeters: Number.isFinite(rawPen) ? rawPen : defaultWallMovementPenaltyMeters(wallKind),
       };
     });
+
+    const roomRows = db.sqlite
+      .prepare(
+        `SELECT r.*, e.name AS env_name
+         FROM map_rooms r
+         LEFT JOIN environment_states e ON e.id = r.environment_state_id
+         WHERE r.map_id = ?
+         ORDER BY r.created_at ASC`
+      )
+      .all(mapId) as Array<Record<string, unknown>>;
+
+    const allRooms: MapRoomRecord[] = roomRows.map((r) => ({
+      id: String(r.id),
+      mapId,
+      adventureId: String(r.adventure_id),
+      name: String(r.name),
+      description: String(r.description ?? ''),
+      color: String(r.color ?? '#d97706'),
+      polygonPoints: JSON.parse(String(r.polygon_points ?? '[]')) as MapRoomPoint[],
+      environmentStateId: r.environment_state_id ? String(r.environment_state_id) : null,
+      environmentName: r.env_name ? String(r.env_name) : null,
+      visibilityScope: (r.visibility_scope === 'gm_only' ? 'gm_only' : 'public') as VisibilityScope,
+      createdAt: String(r.created_at),
+    }));
+
+    const visibleRooms = viewerIsGm
+      ? allRooms
+      : allRooms.filter((rm) => rm.visibilityScope === 'public');
 
     const tokenRows = db.sqlite
       .prepare(
@@ -350,6 +418,11 @@ export function registerMapsAndCombatRoutes(
       const senses = JSON.parse(
         String(tr.senses ?? '{"normalMeters":18,"infravisionMeters":0}')
       ) as CreatureSenses;
+      const xCell = Number(tr.x_cell);
+      const yCell = Number(tr.y_cell);
+      const footprint = Number(tr.size_footprint);
+      const half = footprint < 1 ? 0.25 : footprint / 2;
+      const roomHit = resolvePointRoom(xCell + half, yCell + half, visibleRooms);
 
       return {
         id: String(tr.id),
@@ -370,13 +443,93 @@ export function registerMapsAndCombatRoutes(
         carryingLitTorch: meta?.carryingLitTorch ?? false,
         torchBrightMeters: meta?.torchBrightMeters ?? 0,
         torchDimMeters: meta?.torchDimMeters ?? 0,
-        xCell: Number(tr.x_cell),
-        yCell: Number(tr.y_cell),
-        sizeFootprint: Number(tr.size_footprint),
+        xCell,
+        yCell,
+        sizeFootprint: footprint,
         mountedOnTokenId: tr.mounted_on_token_id ? String(tr.mounted_on_token_id) : null,
         riderTokenIds: ridersByMount.get(String(tr.id)) ?? [],
         isHidden: Boolean(tr.is_hidden),
         elevation: Number(tr.elevation ?? 0),
+        currentRoomId: roomHit?.id ?? null,
+        currentRoomName: roomHit?.name ?? null,
+        currentRoomColor: roomHit?.color ?? null,
+      };
+    });
+
+    const mvRows = db.sqlite
+      .prepare(
+        `SELECT mv.*, v.name AS vehicle_name, v.vehicle_kind, v.propulsion_type,
+                v.image_url, v.hull_hp_current, v.hull_hp_max, v.base_movement_meters,
+                v.min_pullers, v.helm_user_id
+         FROM map_vehicles mv
+         JOIN vehicles v ON v.id = mv.vehicle_id
+         WHERE mv.map_id = ?
+         ORDER BY mv.created_at ASC`
+      )
+      .all(mapId) as Array<Record<string, unknown>>;
+
+    const mapVehicles: MapVehicleTokenRecord[] = mvRows.map((mv) => {
+      const vid = String(mv.vehicle_id);
+      const memRows = db.sqlite
+        .prepare('SELECT creature_id, member_role FROM vehicle_members WHERE vehicle_id = ?')
+        .all(vid) as Array<{ creature_id: string; member_role: string }>;
+
+      const pullerIds = memRows
+        .filter((m) => m.member_role === 'puller')
+        .map((m) => m.creature_id);
+      const passengerIds = memRows
+        .filter((m) => m.member_role !== 'puller')
+        .map((m) => m.creature_id);
+
+      const propType = String(mv.propulsion_type) as VehiclePropulsionType;
+      const baseMov = Number(mv.base_movement_meters ?? 12);
+      const minPullers = Number(mv.min_pullers ?? 1);
+
+      let canMove = true;
+      let effMov = baseMov;
+      if (propType === 'draft') {
+        if (pullerIds.length < minPullers) {
+          canMove = false;
+          effMov = 0;
+        } else {
+          const pullerMovs = pullerIds.map(
+            (pid) => combatMeta.get(pid)?.effectiveMovementMeters ?? 12
+          );
+          effMov = Math.min(baseMov, ...pullerMovs);
+        }
+      }
+      if (Number(mv.hull_hp_current ?? 1) <= 0) {
+        canMove = false;
+        effMov = 0;
+      }
+
+      const vx = Number(mv.x_cell);
+      const vy = Number(mv.y_cell);
+      const vFoot = Number(mv.size_footprint ?? 2);
+      const vHalf = vFoot / 2;
+      const vRoom = resolvePointRoom(vx + vHalf, vy + vHalf, visibleRooms);
+
+      return {
+        id: String(mv.id),
+        mapId,
+        vehicleId: vid,
+        vehicleName: String(mv.vehicle_name),
+        vehicleKind: String(mv.vehicle_kind) as VehicleKind,
+        propulsionType: propType,
+        imageUrl: mv.image_url ? String(mv.image_url) : null,
+        hullHpCurrent: Number(mv.hull_hp_current ?? 40),
+        hullHpMax: Number(mv.hull_hp_max ?? 40),
+        effectiveMovementMeters: effMov,
+        canMoveUnderOwnOrDraftPower: canMove,
+        helmUserId: mv.helm_user_id ? String(mv.helm_user_id) : null,
+        pullerCreatureIds: pullerIds,
+        passengerCreatureIds: passengerIds,
+        xCell: vx,
+        yCell: vy,
+        sizeFootprint: vFoot,
+        isHidden: Boolean(mv.is_hidden),
+        currentRoomId: vRoom?.id ?? null,
+        currentRoomName: vRoom?.name ?? null,
       };
     });
 
@@ -446,7 +599,10 @@ export function registerMapsAndCombatRoutes(
     return {
       cellOverrides,
       walls,
+      allRooms,
+      rooms: visibleRooms,
       tokens,
+      mapVehicles,
       lights,
       effectiveVisibilityLights,
     };
@@ -636,7 +792,9 @@ export function registerMapsAndCombatRoutes(
     // Tactical Maps Geometry, Spatial Memory & Fog-Sanitized Tokens
     const cellOverridesByMap: Record<string, MapCellOverrideRecord[]> = {};
     const wallsByMap: Record<string, MapWallRecord[]> = {};
+    const roomsByMap: Record<string, MapRoomRecord[]> = {};
     const tokensByMap: Record<string, MapTokenRecord[]> = {};
+    const vehiclesByMap: Record<string, MapVehicleTokenRecord[]> = {};
     const lightsByMap: Record<string, MapLightSourceRecord[]> = {};
     const exploredCellsByMapAndUser: Record<string, Record<string, number[]>> = {};
 
@@ -644,7 +802,7 @@ export function registerMapsAndCombatRoutes(
       const mapId = String(mRow.id);
       if (String(mRow.map_type) !== 'tactical') continue;
 
-      const bundle = loadMapGeometryBundle(mRow, combatMeta);
+      const bundle = loadMapGeometryBundle(mRow, combatMeta, isGm);
       const visByUser = syncTacticalMapExploredCells(mRow, adv.campaign_id, adventureId);
 
       const gridCols = Math.max(1, Number(mRow.grid_cols ?? 24));
@@ -653,7 +811,9 @@ export function registerMapsAndCombatRoutes(
       if (isGm) {
         cellOverridesByMap[mapId] = bundle.cellOverrides;
         wallsByMap[mapId] = bundle.walls;
+        roomsByMap[mapId] = bundle.rooms;
         tokensByMap[mapId] = bundle.tokens;
+        vehiclesByMap[mapId] = bundle.mapVehicles;
         lightsByMap[mapId] = bundle.lights;
 
         const byUser: Record<string, number[]> = {};
@@ -671,6 +831,7 @@ export function registerMapsAndCombatRoutes(
           notes: null,
         }));
         wallsByMap[mapId] = bundle.walls;
+        roomsByMap[mapId] = bundle.rooms;
         lightsByMap[mapId] = bundle.lights.filter((l) => l.isActive);
 
         // Anti-Cheat Fog-of-War: NEVER send hidden tokens or out-of-sight enemy tokens to players!
@@ -678,6 +839,12 @@ export function registerMapsAndCombatRoutes(
           if (t.isHidden) return false;
           if (t.controllerUserId === user.id || t.ownerUserId === user.id) return true;
           return isTokenCurrentlyVisible(t, myStates, gridCols, gridRows);
+        });
+
+        vehiclesByMap[mapId] = bundle.mapVehicles.filter((mv) => {
+          if (mv.isHidden) return false;
+          if (mv.helmUserId === user.id) return true;
+          return isTokenCurrentlyVisible(mv, myStates, gridCols, gridRows);
         });
 
         exploredCellsByMapAndUser[mapId] = {
@@ -803,7 +970,9 @@ export function registerMapsAndCombatRoutes(
       pins,
       cellOverridesByMap,
       wallsByMap,
+      roomsByMap,
       tokensByMap,
+      vehiclesByMap,
       lightsByMap,
       macroKnowledgeByMapAndUser,
       exploredCellsByMapAndUser,
@@ -1436,8 +1605,10 @@ export function registerMapsAndCombatRoutes(
         )
         .min(1)
         .max(2000),
-      mode: z.enum(['block', 'environment', 'clear']),
+      mode: z.enum(['block', 'environment', 'terrain', 'clear']),
       blocksLight: z.boolean().default(true),
+      movementCostLevel: z.union([z.literal(-1), z.literal(0), z.literal(1), z.literal(2)]).optional(),
+      customCostMultiplier: z.number().min(0.25).max(10).nullable().optional(),
       environmentStateId: z.string().uuid().nullable().optional(),
       notes: z.string().trim().max(300).optional(),
     });
@@ -1460,6 +1631,22 @@ export function registerMapsAndCombatRoutes(
       ON CONFLICT(map_id, cell_x, cell_y) DO UPDATE
       SET environment_state_id = excluded.environment_state_id, notes = COALESCE(excluded.notes, map_cell_overrides.notes)
     `);
+    const upsertTerrainStmt = db.sqlite.prepare(`
+      INSERT INTO map_cell_overrides (id, map_id, cell_x, cell_y, is_blocked, blocks_light, movement_cost_level, custom_cost_multiplier, notes)
+      VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)
+      ON CONFLICT(map_id, cell_x, cell_y) DO UPDATE
+      SET movement_cost_level = excluded.movement_cost_level,
+          custom_cost_multiplier = excluded.custom_cost_multiplier,
+          notes = COALESCE(excluded.notes, map_cell_overrides.notes)
+    `);
+    const pruneEmptyStmt = db.sqlite.prepare(`
+      DELETE FROM map_cell_overrides
+      WHERE map_id = ? AND cell_x = ? AND cell_y = ?
+        AND is_blocked = 0
+        AND environment_state_id IS NULL
+        AND movement_cost_level = 0
+        AND custom_cost_multiplier IS NULL
+    `);
 
     db.runTransaction(() => {
       for (const c of d.cells) {
@@ -1474,6 +1661,21 @@ export function registerMapsAndCombatRoutes(
             d.blocksLight ? 1 : 0,
             d.notes ?? null
           );
+        } else if (d.mode === 'terrain') {
+          const lvl = d.movementCostLevel ?? 0;
+          const mult = d.customCostMultiplier ?? null;
+          upsertTerrainStmt.run(
+            crypto.randomUUID(),
+            mapId,
+            c.cellX,
+            c.cellY,
+            lvl,
+            mult,
+            d.notes ?? null
+          );
+          if (lvl === 0 && mult === null) {
+            pruneEmptyStmt.run(mapId, c.cellX, c.cellY);
+          }
         } else {
           upsertEnvStmt.run(
             crypto.randomUUID(),
@@ -1517,6 +1719,7 @@ export function registerMapsAndCombatRoutes(
       blocksMovement: z.boolean().optional(),
       isDoor: z.boolean().optional(),
       isOpen: z.boolean().default(false),
+      movementPenaltyMeters: z.number().min(0).max(60).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Segmento de parede inválido.' });
@@ -1530,12 +1733,16 @@ export function registerMapsAndCombatRoutes(
     const blocksMovement =
       d.blocksMovement ?? (resolvedKind !== 'passable_wall');
     const isDoor = resolvedKind === 'door';
+    const movementPenaltyMeters =
+      d.movementPenaltyMeters ?? defaultWallMovementPenaltyMeters(resolvedKind);
     const wallId = crypto.randomUUID();
 
     let finalX1 = d.x1;
     let finalY1 = d.y1;
     let finalX2 = d.x2;
     let finalY2 = d.y2;
+    let splitWallIds: string[] = [];
+    const createdSubWallIds: string[] = [];
 
     db.runTransaction(() => {
       if (resolvedKind === 'door' || resolvedKind === 'window') {
@@ -1557,11 +1764,15 @@ export function registerMapsAndCombatRoutes(
             blocksMovement: Boolean(w.blocks_movement),
             isDoor: wDoor || wKind === 'door',
             isOpen: Boolean(w.is_open),
+            movementPenaltyMeters:
+              w.movement_penalty_meters !== null && w.movement_penalty_meters !== undefined
+                ? Number(w.movement_penalty_meters)
+                : defaultWallMovementPenaltyMeters(wKind),
           };
         });
 
         const gridSizePx = Math.max(16, Number(mapRow.grid_size_px ?? 60));
-        const tolCells = Math.max(0.16, 8 / gridSizePx);
+        const tolCells = Math.max(0.24, 10 / gridSizePx);
         const carved = carveOpeningInCollinearWalls(
           existingWalls,
           d.x1,
@@ -1575,6 +1786,7 @@ export function registerMapsAndCombatRoutes(
         finalY1 = carved.openingY1;
         finalX2 = carved.openingX2;
         finalY2 = carved.openingY2;
+        splitWallIds = carved.deletedWallIds;
 
         if (carved.deletedWallIds.length > 0) {
           const delWallStmt = db.sqlite.prepare(
@@ -1586,14 +1798,17 @@ export function registerMapsAndCombatRoutes(
 
           const insSegStmt = db.sqlite.prepare(
             `INSERT INTO map_walls (
-              id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open, movement_penalty_meters
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
           for (const seg of carved.replacementSegments) {
+            const subId = crypto.randomUUID();
+            createdSubWallIds.push(subId);
+            const srcKind = seg.sourceWall.wallKind ?? 'wall';
             insSegStmt.run(
-              crypto.randomUUID(),
+              subId,
               mapId,
-              seg.sourceWall.wallKind ?? 'wall',
+              srcKind,
               seg.x1,
               seg.y1,
               seg.x2,
@@ -1601,7 +1816,8 @@ export function registerMapsAndCombatRoutes(
               seg.sourceWall.blocksLight ? 1 : 0,
               seg.sourceWall.blocksMovement ? 1 : 0,
               seg.sourceWall.isDoor ? 1 : 0,
-              seg.sourceWall.isOpen ? 1 : 0
+              seg.sourceWall.isOpen ? 1 : 0,
+              seg.sourceWall.movementPenaltyMeters ?? defaultWallMovementPenaltyMeters(srcKind)
             );
           }
         }
@@ -1610,8 +1826,8 @@ export function registerMapsAndCombatRoutes(
       db.sqlite
         .prepare(
           `INSERT INTO map_walls (
-            id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open, movement_penalty_meters
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           wallId,
@@ -1624,13 +1840,20 @@ export function registerMapsAndCombatRoutes(
           blocksLight ? 1 : 0,
           blocksMovement ? 1 : 0,
           isDoor ? 1 : 0,
-          d.isOpen ? 1 : 0
+          d.isOpen ? 1 : 0,
+          movementPenaltyMeters
         );
     });
 
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
-    return { id: wallId, wallKind: resolvedKind };
+    return {
+      id: wallId,
+      wallKind: resolvedKind,
+      movementPenaltyMeters,
+      splitWallIds,
+      createdSubWallIds,
+    };
   });
 
   app.post('/api/maps/:mapId/walls/batch', async (req, reply) => {
@@ -1657,6 +1880,7 @@ export function registerMapsAndCombatRoutes(
       blocksLight: z.boolean().optional(),
       blocksMovement: z.boolean().optional(),
       isOpen: z.boolean().default(false),
+      movementPenaltyMeters: z.number().min(0).max(60).optional(),
     });
     const schema = z.object({
       segments: z.array(segSchema).min(1).max(120),
@@ -1667,8 +1891,8 @@ export function registerMapsAndCombatRoutes(
     const wallIds: string[] = [];
     const insStmt = db.sqlite.prepare(
       `INSERT INTO map_walls (
-        id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open, movement_penalty_meters
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     db.runTransaction(() => {
@@ -1678,6 +1902,8 @@ export function registerMapsAndCombatRoutes(
         const bLight =
           seg.blocksLight ?? (seg.wallKind === 'wall' || seg.wallKind === 'door');
         const bMove = seg.blocksMovement ?? seg.wallKind !== 'passable_wall';
+        const pen =
+          seg.movementPenaltyMeters ?? defaultWallMovementPenaltyMeters(seg.wallKind);
         insStmt.run(
           wid,
           mapId,
@@ -1689,7 +1915,8 @@ export function registerMapsAndCombatRoutes(
           bLight ? 1 : 0,
           bMove ? 1 : 0,
           seg.wallKind === 'door' ? 1 : 0,
-          seg.isOpen ? 1 : 0
+          seg.isOpen ? 1 : 0,
+          pen
         );
         wallIds.push(wid);
       }
@@ -1727,6 +1954,7 @@ export function registerMapsAndCombatRoutes(
       isOpen: z.boolean().optional(),
       blocksLight: z.boolean().optional(),
       blocksMovement: z.boolean().optional(),
+      movementPenaltyMeters: z.number().min(0).max(60).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
@@ -1735,13 +1963,16 @@ export function registerMapsAndCombatRoutes(
     db.sqlite
       .prepare(
         `UPDATE map_walls
-         SET is_open = ?, blocks_light = ?, blocks_movement = ?
+         SET is_open = ?, blocks_light = ?, blocks_movement = ?, movement_penalty_meters = ?
          WHERE id = ?`
       )
       .run(
         d.isOpen === undefined ? Number(wallRow.is_open) : d.isOpen ? 1 : 0,
         d.blocksLight === undefined ? Number(wallRow.blocks_light) : d.blocksLight ? 1 : 0,
         d.blocksMovement === undefined ? Number(wallRow.blocks_movement) : d.blocksMovement ? 1 : 0,
+        d.movementPenaltyMeters === undefined
+          ? Number(wallRow.movement_penalty_meters ?? 0)
+          : d.movementPenaltyMeters,
         wallId
       );
 
@@ -1808,6 +2039,137 @@ export function registerMapsAndCombatRoutes(
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
     return { ok: true, deletedCount: parsed.data.wallIds.length };
+  });
+
+  // ==========================================================================
+  // 4B. Named Map Rooms (`map_rooms` — Room Tags on Characters & Room Climate)
+  // ==========================================================================
+  app.post('/api/maps/:mapId/rooms', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapId = String((req.params as { mapId: string }).mapId);
+    const mapRow = db.sqlite
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(mapId) as Record<string, unknown> | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(String(mapRow.adventure_id));
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre cadastra cômodos no mapa.' });
+    }
+
+    const ptSchema = z.object({
+      x: z.number().min(-50).max(500),
+      y: z.number().min(-50).max(500),
+    });
+    const schema = z.object({
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().max(500).default(''),
+      color: z.string().trim().max(24).default('#d97706'),
+      polygonPoints: z.array(ptSchema).min(3).max(60),
+      environmentStateId: z.string().uuid().nullable().optional(),
+      visibilityScope: z.enum(['gm_only', 'public']).default('public'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados do cômodo inválidos (mínimo 3 pontos).' });
+
+    const d = parsed.data;
+    const roomId = crypto.randomUUID();
+
+    db.sqlite
+      .prepare(
+        `INSERT INTO map_rooms (
+          id, map_id, adventure_id, name, description, color, polygon_points, environment_state_id, visibility_scope
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        roomId,
+        mapId,
+        adv.id,
+        d.name,
+        d.description,
+        d.color,
+        JSON.stringify(d.polygonPoints),
+        d.environmentStateId ?? null,
+        d.visibilityScope
+      );
+
+    emitAdventureSync(adv.id);
+    return { id: roomId };
+  });
+
+  app.patch('/api/rooms/:roomId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const roomId = String((req.params as { roomId: string }).roomId);
+    const roomRow = db.sqlite
+      .prepare('SELECT * FROM map_rooms WHERE id = ?')
+      .get(roomId) as Record<string, unknown> | undefined;
+    if (!roomRow) return reply.code(404).send({ error: 'Cômodo não encontrado.' });
+
+    const adv = getAdventureRow(String(roomRow.adventure_id));
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre altera cômodos.' });
+    }
+
+    const ptSchema = z.object({
+      x: z.number().min(-50).max(500),
+      y: z.number().min(-50).max(500),
+    });
+    const schema = z.object({
+      name: z.string().trim().min(1).max(80).optional(),
+      description: z.string().trim().max(500).optional(),
+      color: z.string().trim().max(24).optional(),
+      polygonPoints: z.array(ptSchema).min(3).max(60).optional(),
+      environmentStateId: z.string().uuid().nullable().optional(),
+      visibilityScope: z.enum(['gm_only', 'public']).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+
+    const d = parsed.data;
+    db.sqlite
+      .prepare(
+        `UPDATE map_rooms
+         SET name = ?, description = ?, color = ?, polygon_points = ?, environment_state_id = ?, visibility_scope = ?
+         WHERE id = ?`
+      )
+      .run(
+        d.name ?? String(roomRow.name),
+        d.description ?? String(roomRow.description ?? ''),
+        d.color ?? String(roomRow.color ?? '#d97706'),
+        d.polygonPoints ? JSON.stringify(d.polygonPoints) : String(roomRow.polygon_points),
+        d.environmentStateId === undefined
+          ? (roomRow.environment_state_id as string | null)
+          : d.environmentStateId,
+        d.visibilityScope ?? String(roomRow.visibility_scope ?? 'public'),
+        roomId
+      );
+
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/rooms/:roomId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const roomId = String((req.params as { roomId: string }).roomId);
+    const roomRow = db.sqlite
+      .prepare('SELECT adventure_id FROM map_rooms WHERE id = ?')
+      .get(roomId) as { adventure_id: string } | undefined;
+    if (!roomRow) return reply.code(404).send({ error: 'Cômodo não encontrado.' });
+
+    const adv = getAdventureRow(roomRow.adventure_id);
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre remove cômodos.' });
+    }
+
+    db.sqlite.prepare('DELETE FROM map_rooms WHERE id = ?').run(roomId);
+    emitAdventureSync(adv.id);
+    return { ok: true };
   });
 
   // ==========================================================================
@@ -2026,6 +2388,17 @@ export function registerMapsAndCombatRoutes(
     const deltaY = validation.snappedY - movingTok.yCell;
     const currentTick = Number(adv.current_tick ?? 0);
 
+    const half = movingTok.sizeFootprint < 1 ? 0.25 : movingTok.sizeFootprint / 2;
+    const destRoom = resolvePointRoom(
+      validation.snappedX + half,
+      validation.snappedY + half,
+      bundle.allRooms
+    );
+    const combinedEnvIds = new Set<string>(validation.enteredEnvironmentIds);
+    if (destRoom?.environmentStateId) {
+      combinedEnvIds.add(destRoom.environmentStateId);
+    }
+
     // Find all riders mounted on this token so they move coupled together!
     const riderRows = db.sqlite
       .prepare('SELECT id, creature_id, x_cell, y_cell FROM map_tokens WHERE mounted_on_token_id = ?')
@@ -2042,14 +2415,14 @@ export function registerMapsAndCombatRoutes(
           .run(rider.x_cell + deltaX, rider.y_cell + deltaY, rider.id);
       }
 
-      // Apply mandatory environmental cell zone effects to creature & coupled riders!
-      if (validation.enteredEnvironmentIds.length > 0) {
+      // Apply mandatory environmental cell/room zone effects to creature & coupled riders!
+      if (combinedEnvIds.size > 0) {
         const affectedCreatureIds = [
           String(tokRow.creature_id),
           ...riderRows.map((r) => r.creature_id),
         ];
 
-        for (const envId of validation.enteredEnvironmentIds) {
+        for (const envId of combinedEnvIds) {
           const envState = db.sqlite
             .prepare('SELECT * FROM environment_states WHERE id = ? AND is_active = 1 AND is_mandatory = 1')
             .get(envId) as Record<string, unknown> | undefined;
@@ -2093,16 +2466,281 @@ export function registerMapsAndCombatRoutes(
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(
       adv.id,
-      validation.enteredEnvironmentIds.length > 0
+      combinedEnvIds.size > 0
         ? ['workspace', 'stage2', 'stage3']
         : ['stage3']
     );
+    const visibleRoom =
+      isGm || destRoom?.visibilityScope === 'public' ? destRoom : null;
+    return {
+      ok: true,
+      xCell: validation.snappedX,
+      yCell: validation.snappedY,
+      distanceMeters: validation.distanceMeters,
+      currentRoomId: visibleRoom?.id ?? null,
+      currentRoomName: visibleRoom?.name ?? null,
+    };
+  });
+
+  // ==========================================================================
+  // 5B. Map Vehicles Placement & Coupled Movement (`map_vehicles`)
+  // ==========================================================================
+  app.post('/api/maps/:mapId/vehicles', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapId = String((req.params as { mapId: string }).mapId);
+    const mapRow = db.sqlite
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(mapId) as Record<string, unknown> | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(String(mapRow.adventure_id));
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+
+    const schema = z.object({
+      vehicleId: z.string().uuid(),
+      xCell: z.number().min(0).max(300).default(1),
+      yCell: z.number().min(0).max(300).default(1),
+      sizeFootprint: z.number().min(1).max(6).optional(),
+      isHidden: z.boolean().default(false),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Dados do veículo no mapa inválidos.' });
+
+    const d = parsed.data;
+    const vehRow = db.sqlite
+      .prepare('SELECT * FROM vehicles WHERE id = ? AND adventure_id = ?')
+      .get(d.vehicleId, adv.id) as Record<string, unknown> | undefined;
+    if (!vehRow) return reply.code(404).send({ error: 'Veículo não encontrado.' });
+
+    if (!isGm && vehRow.helm_user_id !== user.id) {
+      return reply.code(403).send({ error: 'Apenas o Mestre ou o condutor posiciona este veículo no mapa.' });
+    }
+
+    const footprint = d.sizeFootprint ?? Number(vehRow.size_footprint ?? 2);
+    const gridCols = Math.max(1, Number(mapRow.grid_cols ?? 24));
+    const gridRows = Math.max(1, Number(mapRow.grid_rows ?? 16));
+    const maxSpan = Math.max(1, Math.round(footprint));
+    const snappedX = Math.max(0, Math.min(gridCols - maxSpan, Math.round(d.xCell)));
+    const snappedY = Math.max(0, Math.min(gridRows - maxSpan, Math.round(d.yCell)));
+
+    const existing = db.sqlite
+      .prepare('SELECT id FROM map_vehicles WHERE map_id = ? AND vehicle_id = ?')
+      .get(mapId, d.vehicleId) as { id: string } | undefined;
+
+    let mvId: string;
+    if (existing) {
+      mvId = existing.id;
+      db.sqlite
+        .prepare('UPDATE map_vehicles SET x_cell = ?, y_cell = ?, size_footprint = ?, is_hidden = ? WHERE id = ?')
+        .run(snappedX, snappedY, footprint, isGm && d.isHidden ? 1 : 0, mvId);
+    } else {
+      mvId = crypto.randomUUID();
+      db.sqlite
+        .prepare(
+          `INSERT INTO map_vehicles (
+            id, map_id, vehicle_id, x_cell, y_cell, size_footprint, is_hidden
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(mvId, mapId, d.vehicleId, snappedX, snappedY, footprint, isGm && d.isHidden ? 1 : 0);
+    }
+
+    emitAdventureSync(adv.id);
+    return { id: mvId, xCell: snappedX, yCell: snappedY };
+  });
+
+  app.patch('/api/map-vehicles/:mapVehicleId/move', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapVehicleId = String((req.params as { mapVehicleId: string }).mapVehicleId);
+    const mvRow = db.sqlite
+      .prepare(
+        `SELECT mv.*, v.adventure_id, v.name AS vehicle_name, v.propulsion_type,
+                v.base_movement_meters, v.min_pullers, v.hull_hp_current, v.helm_user_id
+         FROM map_vehicles mv
+         JOIN vehicles v ON v.id = mv.vehicle_id
+         WHERE mv.id = ?`
+      )
+      .get(mapVehicleId) as Record<string, unknown> | undefined;
+    if (!mvRow) return reply.code(404).send({ error: 'Veículo no mapa não encontrado.' });
+
+    const mapRow = db.sqlite
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(String(mvRow.map_id)) as Record<string, unknown> | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(String(mvRow.adventure_id));
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+
+    const memRows = db.sqlite
+      .prepare(
+        `SELECT vm.creature_id, vm.member_role, c.owner_user_id, c.controller_user_id
+         FROM vehicle_members vm
+         JOIN creatures c ON c.id = vm.creature_id
+         WHERE vm.vehicle_id = ?`
+      )
+      .all(String(mvRow.vehicle_id)) as Array<{
+      creature_id: string;
+      member_role: string;
+      owner_user_id: string | null;
+      controller_user_id: string | null;
+    }>;
+
+    const isDriverController = memRows.some(
+      (m) =>
+        m.member_role === 'driver' &&
+        (m.owner_user_id === user.id || m.controller_user_id === user.id)
+    );
+    if (!isGm && mvRow.helm_user_id !== user.id && !isDriverController) {
+      return reply
+        .code(403)
+        .send({ error: 'Apenas o Mestre ou o condutor pode guiar este veículo.' });
+    }
+
+    const schema = z.object({
+      xCell: z.number().min(0).max(300),
+      yCell: z.number().min(0).max(300),
+      gmOverride: z.boolean().default(false),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Destino inválido.' });
+
+    const d = parsed.data;
+    const useOverride = isGm && d.gmOverride;
+    const combatMeta = buildCreatureCombatMetaMap(db, adv.id);
+    const bundle = loadMapGeometryBundle(mapRow, combatMeta, isGm);
+
+    const pullerIds = memRows
+      .filter((m) => m.member_role === 'puller')
+      .map((m) => m.creature_id);
+    const allCoupledCreatureIds = new Set(memRows.map((m) => m.creature_id));
+
+    if (!useOverride && Number(mvRow.hull_hp_current ?? 1) <= 0) {
+      return reply
+        .code(409)
+        .send({ error: `${String(mvRow.vehicle_name)} está destruído/avariado (0 PV de casco) e não pode se mover.` });
+    }
+
+    const propType = String(mvRow.propulsion_type) as VehiclePropulsionType;
+    const minPullers = Number(mvRow.min_pullers ?? 1);
+    const baseMov = Number(mvRow.base_movement_meters ?? 12);
+    let effMov = baseMov;
+
+    if (propType === 'draft') {
+      if (!useOverride && pullerIds.length < minPullers) {
+        return reply.code(409).send({
+          error: `${String(mvRow.vehicle_name)} é de tração animal e exige ao menos ${minPullers} criatura(s) atrelada(s) para se locomover.`,
+        });
+      }
+      if (pullerIds.length > 0) {
+        effMov = Math.min(
+          baseMov,
+          ...pullerIds.map((pid) => combatMeta.get(pid)?.effectiveMovementMeters ?? 12)
+        );
+      }
+    }
+
+    const movingVeh: MinimalTokenPlacement = {
+      id: `__veh_${mapVehicleId}`,
+      xCell: Number(mvRow.x_cell),
+      yCell: Number(mvRow.y_cell),
+      sizeFootprint: Number(mvRow.size_footprint ?? 2),
+      mountedOnTokenId: null,
+    };
+
+    const otherTokens: MinimalTokenPlacement[] = bundle.tokens
+      .filter((t) => !allCoupledCreatureIds.has(t.creatureId) && (!t.isHidden || isGm))
+      .map((t) => ({
+        id: t.id,
+        xCell: t.xCell,
+        yCell: t.yCell,
+        sizeFootprint: t.sizeFootprint,
+        mountedOnTokenId: t.mountedOnTokenId,
+        isHidden: t.isHidden,
+      }));
+
+    const validation = validateTacticalMove({
+      gridCols: Number(mapRow.grid_cols),
+      gridRows: Number(mapRow.grid_rows),
+      metersPerCell: Number(mapRow.meters_per_cell ?? 1.5),
+      occupationMode: mapRow.occupation_mode as OccupationMode,
+      token: movingVeh,
+      targetXCell: d.xCell,
+      targetYCell: d.yCell,
+      maxMovementMeters: effMov,
+      enforceMovementRange: !isGm,
+      gmOverride: useOverride,
+      cellOverrides: bundle.cellOverrides as MinimalCellOverride[],
+      walls: bundle.walls as MinimalWall[],
+      otherTokens,
+    });
+
+    if (!validation.valid) {
+      return reply.code(409).send({ error: validation.reason ?? 'Movimento de veículo inválido.' });
+    }
+
+    const deltaX = validation.snappedX - movingVeh.xCell;
+    const deltaY = validation.snappedY - movingVeh.yCell;
+    const gridCols = Math.max(1, Number(mapRow.grid_cols ?? 24));
+    const gridRows = Math.max(1, Number(mapRow.grid_rows ?? 16));
+
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare('UPDATE map_vehicles SET x_cell = ?, y_cell = ? WHERE id = ?')
+        .run(validation.snappedX, validation.snappedY, mapVehicleId);
+
+      // Coupled movement: shift all hitched pullers & boarded driver/passengers present on this map!
+      if (allCoupledCreatureIds.size > 0) {
+        const coupledToks = bundle.tokens.filter((t) => allCoupledCreatureIds.has(t.creatureId));
+        const updTokStmt = db.sqlite.prepare(
+          'UPDATE map_tokens SET x_cell = ?, y_cell = ? WHERE id = ?'
+        );
+        for (const ct of coupledToks) {
+          const maxSpan = ct.sizeFootprint < 1 ? 0.5 : Math.max(1, Math.round(ct.sizeFootprint));
+          const nx = Math.max(0, Math.min(gridCols - maxSpan, ct.xCell + deltaX));
+          const ny = Math.max(0, Math.min(gridRows - maxSpan, ct.yCell + deltaY));
+          updTokStmt.run(nx, ny, ct.id);
+        }
+      }
+    });
+
+    syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
+    emitAdventureSync(adv.id);
     return {
       ok: true,
       xCell: validation.snappedX,
       yCell: validation.snappedY,
       distanceMeters: validation.distanceMeters,
     };
+  });
+
+  app.delete('/api/map-vehicles/:mapVehicleId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const mapVehicleId = String((req.params as { mapVehicleId: string }).mapVehicleId);
+    const mvRow = db.sqlite
+      .prepare('SELECT map_id FROM map_vehicles WHERE id = ?')
+      .get(mapVehicleId) as { map_id: string } | undefined;
+    if (!mvRow) return reply.code(404).send({ error: 'Veículo não encontrado no mapa.' });
+
+    const mapRow = db.sqlite
+      .prepare('SELECT adventure_id FROM maps WHERE id = ?')
+      .get(mvRow.map_id) as { adventure_id: string } | undefined;
+    if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
+
+    const adv = getAdventureRow(mapRow.adventure_id);
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre remove veículos do mapa.' });
+    }
+
+    db.sqlite.prepare('DELETE FROM map_vehicles WHERE id = ?').run(mapVehicleId);
+    emitAdventureSync(adv.id);
+    return { ok: true };
   });
 
   // Mount/Dismount Coupling + GM Token Options (`isHidden`, `sizeFootprint`, `elevation`)
@@ -2470,7 +3108,11 @@ export function registerMapsAndCombatRoutes(
     const resolved = entries
       .map((e) => {
         const meta = combatMeta.get(e.creatureId);
-        const autoScore = rollUniformDie('d20') + Math.floor(((meta?.dexScore ?? 10) - 10) / 2);
+        const bonus = meta?.initiativeBonus ?? Math.floor(((meta?.dexScore ?? 10) - 10) / 2);
+        const autoScore =
+          meta?.hasExplicitInitiativeStat && bonus >= 20
+            ? bonus
+            : rollUniformDie('d20') + bonus;
         return {
           creatureId: e.creatureId,
           score: e.initiativeScore ?? autoScore,

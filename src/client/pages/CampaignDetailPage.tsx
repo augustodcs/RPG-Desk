@@ -601,18 +601,35 @@ export function CampaignDetailPage() {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="font-semibold">Molde Inicial de Ficha</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">Molde Inicial de Sistema / Universo</span>
+              <Link
+                to="/templates"
+                className="text-[11px] font-semibold"
+                style={{ color: 'var(--accent-amber)' }}
+              >
+                + Criar / Editar Sistemas
+              </Link>
+            </div>
             <select
               value={advTemplateId}
               onChange={(e) => setAdvTemplateId(e.target.value)}
               className="px-3 py-2.5 rounded-xl border"
               style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
             >
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.fieldsCount} campos)
-                </option>
-              ))}
+              {Array.from(new Set(templates.map((t) => t.systemFamily || 'Personalizado'))).map(
+                (family) => (
+                  <optgroup key={family} label={family}>
+                    {templates
+                      .filter((t) => (t.systemFamily || 'Personalizado') === family)
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} [{t.versionLabel || 'v1.0'}] ({t.fieldsCount} campos)
+                        </option>
+                      ))}
+                  </optgroup>
+                )
+              )}
             </select>
           </label>
 

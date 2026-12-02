@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { DatabaseTelemetry } from '../shared/types.js';
+import {
+  MULTI_EFFECT_SYSTEM_PRESETS,
+  SYSTEM_TEMPLATE_PRESETS,
+} from '../shared/system-presets.js';
 
 const MMAP_BYTES = 512 * 1024 * 1024; // 512 MB RAM memory-mapped I/O for sub-ms queries
 export const OLD_DRAGON_TEMPLATE_ID = 'preset_old_dragon';
@@ -16,176 +20,6 @@ export interface RpgDeskDatabase {
   getTelemetry: () => DatabaseTelemetry;
   close: () => void;
 }
-
-interface PresetFieldSeed {
-  section: string;
-  fieldKey: string;
-  label: string;
-  fieldType: 'number' | 'resource_bar' | 'text' | 'list' | 'formula';
-  formulaExpr: string | null;
-  defaultValue: Record<string, unknown>;
-  config: Record<string, unknown>;
-  isMovementStat?: boolean;
-  isHpStat?: boolean;
-}
-
-const OLD_DRAGON_FIELDS: PresetFieldSeed[] = [
-  {
-    section: 'Identidade',
-    fieldKey: 'raca',
-    label: 'Raça',
-    fieldType: 'text',
-    formulaExpr: null,
-    defaultValue: { text: 'Humano' },
-    config: {},
-  },
-  {
-    section: 'Identidade',
-    fieldKey: 'classe',
-    label: 'Classe',
-    fieldType: 'text',
-    formulaExpr: null,
-    defaultValue: { text: 'Guerreiro' },
-    config: {},
-  },
-  {
-    section: 'Identidade',
-    fieldKey: 'nivel',
-    label: 'Nível',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 1 },
-    config: { min: 1, max: 20 },
-  },
-  {
-    section: 'Atributos',
-    fieldKey: 'for',
-    label: 'Força (FOR)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 10 },
-    config: { min: 1, max: 30, helperText: 'mod = floor((FOR - 10) / 2)' },
-  },
-  {
-    section: 'Atributos',
-    fieldKey: 'des',
-    label: 'Destreza (DES)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 10 },
-    config: { min: 1, max: 30, helperText: 'mod = floor((DES - 10) / 2)' },
-  },
-  {
-    section: 'Atributos',
-    fieldKey: 'con',
-    label: 'Constituição (CON)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 10 },
-    config: { min: 1, max: 30, helperText: 'mod = floor((CON - 10) / 2)' },
-  },
-  {
-    section: 'Atributos',
-    fieldKey: 'int',
-    label: 'Inteligência (INT)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 10 },
-    config: { min: 1, max: 30, helperText: 'mod = floor((INT - 10) / 2)' },
-  },
-  {
-    section: 'Atributos',
-    fieldKey: 'sab',
-    label: 'Sabedoria (SAB)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 10 },
-    config: { min: 1, max: 30, helperText: 'mod = floor((SAB - 10) / 2)' },
-  },
-  {
-    section: 'Atributos',
-    fieldKey: 'car',
-    label: 'Carisma (CAR)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 10 },
-    config: { min: 1, max: 30, helperText: 'mod = floor((CAR - 10) / 2)' },
-  },
-  {
-    section: 'Combate',
-    fieldKey: 'pv',
-    label: 'Pontos de Vida (PV)',
-    fieldType: 'resource_bar',
-    formulaExpr: null,
-    defaultValue: { current: 10, max: 10 },
-    config: { barColor: 'emerald' },
-    isHpStat: true,
-  },
-  {
-    section: 'Combate',
-    fieldKey: 'armadura_bonus',
-    label: 'Bônus Armadura/Escudo',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 0 },
-    config: { min: -10, max: 20 },
-  },
-  {
-    section: 'Combate',
-    fieldKey: 'ca',
-    label: 'Classe de Armadura (CA)',
-    fieldType: 'formula',
-    formulaExpr: '10 + mod(des) + armadura_bonus',
-    defaultValue: { cached_value: 10 },
-    config: {},
-  },
-  {
-    section: 'Combate',
-    fieldKey: 'ba',
-    label: 'Base de Ataque (BA)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 1 },
-    config: {},
-  },
-  {
-    section: 'Combate',
-    fieldKey: 'jp',
-    label: 'Jogada de Proteção (JP)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 15 },
-    config: {},
-  },
-  {
-    section: 'Movimento',
-    fieldKey: 'mov',
-    label: 'Movimento',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 9 },
-    config: { unit: 'm', min: 0, max: 60 },
-    isMovementStat: true,
-  },
-  {
-    section: 'Carga & Recursos',
-    fieldKey: 'moedas',
-    label: 'Moedas de Ouro (PO)',
-    fieldType: 'number',
-    formulaExpr: null,
-    defaultValue: { value: 0 },
-    config: { unit: 'PO', min: 0 },
-  },
-  {
-    section: 'Carga & Recursos',
-    fieldKey: 'habilidades',
-    label: 'Habilidades e Talentos',
-    fieldType: 'list',
-    formulaExpr: null,
-    defaultValue: { items: [] },
-    config: {},
-  },
-];
 
 export function initDatabase(customDataDir?: string): RpgDeskDatabase {
   const dataDir = path.resolve(
@@ -997,35 +831,230 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
     });
   }
 
-  // Idempotent Seed: Official Old Dragon System Preset
-  const existingPreset = sqlite
-    .prepare('SELECT id FROM rule_templates WHERE id = ?')
-    .get(OLD_DRAGON_TEMPLATE_ID);
-
-  if (!existingPreset) {
+  // Migration 006: Etapa 5, 6 & 7 (Map Rooms, Terrain Difficulty, Obstacle Penalties, Vehicles, Custom Categories, Multi-Effect Climates & System Universe Versions)
+  const hasMig6 = sqlite.prepare('SELECT version FROM schema_migrations WHERE version = 6').get();
+  if (!hasMig6) {
     runTransaction(() => {
-      sqlite
-        .prepare(
-          `INSERT INTO rule_templates (id, campaign_id, name, description, is_system_preset, created_by)
-           VALUES (?, NULL, ?, ?, 1, NULL)`
-        )
-        .run(
-          OLD_DRAGON_TEMPLATE_ID,
-          'Old Dragon (Clássico)',
-          'Preset oficial de referência com FOR, DES, CON, INT, SAB, CAR, PV, CA automática por fórmula, BA, JP, Movimento, Moedas e Habilidades.'
-        );
+      const addColIfMissing = (tableName: string, colName: string, colDef: string) => {
+        const cols = sqlite.prepare(`PRAGMA table_info('${tableName}')`).all() as Array<{
+          name: string;
+        }>;
+        if (!cols.some((c) => c.name === colName)) {
+          sqlite.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef};`);
+        }
+      };
 
-      const insertField = sqlite.prepare(`
-        INSERT INTO template_fields (
-          id, template_id, section, field_key, label, field_type, formula_expr,
-          default_value, config, is_movement_stat, is_hp_stat, display_order
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      // System family & version on templates + initiative/defense stat bindings
+      addColIfMissing('rule_templates', 'system_family', "TEXT NOT NULL DEFAULT 'Personalizado'");
+      addColIfMissing('rule_templates', 'version_label', "TEXT NOT NULL DEFAULT 'v1.0'");
+      addColIfMissing('template_fields', 'is_initiative_stat', 'INTEGER NOT NULL DEFAULT 0');
+      addColIfMissing('template_fields', 'is_defense_stat', 'INTEGER NOT NULL DEFAULT 0');
+      addColIfMissing('adventure_sheet_fields', 'is_initiative_stat', 'INTEGER NOT NULL DEFAULT 0');
+      addColIfMissing('adventure_sheet_fields', 'is_defense_stat', 'INTEGER NOT NULL DEFAULT 0');
+
+      // Terrain movement difficulty per grid cell & traversal penalty on walls/windows
+      addColIfMissing('map_cell_overrides', 'movement_cost_level', 'INTEGER NOT NULL DEFAULT 0');
+      addColIfMissing('map_cell_overrides', 'custom_cost_multiplier', 'REAL');
+      addColIfMissing('map_walls', 'movement_penalty_meters', 'REAL NOT NULL DEFAULT 0');
+
+      sqlite.exec(`
+        UPDATE map_walls
+        SET movement_penalty_meters = 1.5
+        WHERE wall_kind = 'passable_wall' AND movement_penalty_meters = 0;
+
+        UPDATE map_walls
+        SET movement_penalty_meters = 3.0
+        WHERE wall_kind = 'window' AND movement_penalty_meters = 0;
       `);
 
-      OLD_DRAGON_FIELDS.forEach((f, idx) => {
-        insertField.run(
-          `od_field_${f.fieldKey}`,
-          OLD_DRAGON_TEMPLATE_ID,
+      // Named Map Rooms (polygons / rectangles)
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS map_rooms (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          color TEXT NOT NULL DEFAULT '#d97706',
+          polygon_points TEXT NOT NULL DEFAULT '[]',
+          environment_state_id TEXT REFERENCES environment_states(id) ON DELETE SET NULL,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_map_rooms_map ON map_rooms(map_id);
+      `);
+
+      // Material Vehicles without consciousness (draft wagons/carriages, boats/ships, trains, etc.)
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS vehicles (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          vehicle_kind TEXT NOT NULL DEFAULT 'wagon' CHECK (vehicle_kind IN ('wagon', 'carriage', 'boat', 'ship', 'train', 'siege_other')),
+          description TEXT NOT NULL DEFAULT '',
+          image_url TEXT,
+          size_category TEXT NOT NULL DEFAULT 'large' CHECK (size_category IN ('medium', 'large', 'huge', 'gargantuan')),
+          size_footprint REAL NOT NULL DEFAULT 2,
+          propulsion_type TEXT NOT NULL DEFAULT 'draft' CHECK (propulsion_type IN ('draft', 'sail_row', 'steam_engine', 'mechanical_magic')),
+          min_pullers INTEGER NOT NULL DEFAULT 1,
+          max_pullers INTEGER NOT NULL DEFAULT 2,
+          max_passengers INTEGER NOT NULL DEFAULT 4,
+          base_movement_meters REAL NOT NULL DEFAULT 12,
+          hull_hp_current INTEGER NOT NULL DEFAULT 40,
+          hull_hp_max INTEGER NOT NULL DEFAULT 40,
+          armor_class INTEGER NOT NULL DEFAULT 12,
+          max_cargo_kg REAL NOT NULL DEFAULT 300,
+          cargo_pin_id TEXT REFERENCES map_pins(id) ON DELETE SET NULL,
+          helm_user_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+          visibility_scope TEXT NOT NULL DEFAULT 'public' CHECK (visibility_scope IN ('gm_only', 'public', 'restricted')),
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS vehicle_members (
+          id TEXT PRIMARY KEY,
+          vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+          creature_id TEXT NOT NULL REFERENCES creatures(id) ON DELETE CASCADE,
+          member_role TEXT NOT NULL CHECK (member_role IN ('puller', 'driver', 'passenger')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(vehicle_id, creature_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS map_vehicles (
+          id TEXT PRIMARY KEY,
+          map_id TEXT NOT NULL REFERENCES maps(id) ON DELETE CASCADE,
+          vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+          x_cell REAL NOT NULL DEFAULT 0,
+          y_cell REAL NOT NULL DEFAULT 0,
+          size_footprint REAL NOT NULL DEFAULT 2,
+          is_hidden INTEGER NOT NULL DEFAULT 0,
+          rotation_deg REAL NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(map_id, vehicle_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vehicles_adventure ON vehicles(adventure_id);
+        CREATE INDEX IF NOT EXISTS idx_vehicle_members_lookup ON vehicle_members(vehicle_id, member_role);
+        CREATE INDEX IF NOT EXISTS idx_map_vehicles_map ON map_vehicles(map_id, vehicle_id);
+      `);
+
+      // Custom Categories + Multi-Effect & Progressive Exposure Climates
+      addColIfMissing('modifier_presets', 'custom_category_label', 'TEXT');
+      addColIfMissing('modifier_presets', 'bundled_effects_json', "TEXT NOT NULL DEFAULT '[]'");
+      addColIfMissing('environment_states', 'custom_category_label', 'TEXT');
+      addColIfMissing('environment_states', 'bundled_effects_json', "TEXT NOT NULL DEFAULT '[]'");
+      addColIfMissing('environment_states', 'activated_at_tick', 'INTEGER NOT NULL DEFAULT 0');
+      addColIfMissing('active_effects', 'custom_category_label', 'TEXT');
+      addColIfMissing('active_effects', 'source_rule_id', 'TEXT');
+
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS custom_categories (
+          id TEXT PRIMARY KEY,
+          adventure_id TEXT REFERENCES adventures(id) ON DELETE CASCADE,
+          domain TEXT NOT NULL CHECK (domain IN ('environment', 'preset', 'class')),
+          name TEXT NOT NULL,
+          color TEXT NOT NULL DEFAULT '#d97706',
+          description TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_custom_categories_adv ON custom_categories(adventure_id, domain);
+      `);
+
+      const insCat = sqlite.prepare(`
+        INSERT OR IGNORE INTO custom_categories (id, adventure_id, domain, name, color, description)
+        VALUES (?, NULL, ?, ?, ?, ?)
+      `);
+      const seedCats: Array<[string, 'environment' | 'preset' | 'class', string, string, string]> = [
+        ['cat_env_arido', 'environment', 'Clima Árido', '#ea580c', 'Calor seco, deserto, savana escaldante'],
+        ['cat_env_glacial', 'environment', 'Clima Glacial', '#0284c7', 'Frio polar, nevasca, tundra congelada'],
+        ['cat_env_toxico', 'environment', 'Atmosfera Tóxica', '#65a30d', 'Miasma, pântano fétido, vapores vulcânicos'],
+        ['cat_preset_exposicao', 'preset', 'Exposição Ambiental', '#d97706', 'Condições progressivas de calor, sede, frio ou radiação'],
+        ['cat_class_combatente', 'class', 'Combatente / Linha de Frente', '#b91c1c', 'Guerreiros, Bárbaros, Paladinos e Solos'],
+        ['cat_class_conjurador', 'class', 'Conjurador / Arcano & Divino', '#7c3aed', 'Magos, Clérigos, Druidas e Bruxos'],
+        ['cat_class_especialista', 'class', 'Especialista / Furtivo', '#0f766e', 'Ladinos, Rangers, Investigadores e Netrunners'],
+      ];
+      for (const [id, domain, name, color, desc] of seedCats) {
+        insCat.run(id, domain, name, color, desc);
+      }
+
+      sqlite
+        .prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)')
+        .run(6, '006_etapa5_6_7_rooms_terrain_vehicles_climates_systems');
+    });
+  }
+
+  // Idempotent Seed: Multi-Effect Official Climate & Exposure Presets
+  runTransaction(() => {
+    const upsertMultiPreset = sqlite.prepare(`
+      INSERT OR IGNORE INTO modifier_presets (
+        id, adventure_id, name, category, custom_category_label, description,
+        default_stat_modifiers, default_action_modifiers, bundled_effects_json, is_system_preset
+      ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 1)
+    `);
+    for (const mp of MULTI_EFFECT_SYSTEM_PRESETS) {
+      upsertMultiPreset.run(
+        mp.id,
+        mp.name,
+        mp.category,
+        mp.customCategoryLabel,
+        mp.description,
+        JSON.stringify(mp.stats),
+        JSON.stringify(mp.actions),
+        JSON.stringify(mp.bundledEffects)
+      );
+    }
+  });
+
+  // Idempotent Seed: All Official System Universe Presets & Versions (OD1, OD2, D&D 5e 2014, D&D 2024, D&D 3.5e, d100 7e, Cyberpunk)
+  runTransaction(() => {
+    const checkTemplateStmt = sqlite.prepare('SELECT id FROM rule_templates WHERE id = ?');
+    const insertTemplateStmt = sqlite.prepare(`
+      INSERT INTO rule_templates (
+        id, campaign_id, name, description, system_family, version_label, is_system_preset, created_by
+      ) VALUES (?, NULL, ?, ?, ?, ?, 1, NULL)
+    `);
+    const updateSystemMetaStmt = sqlite.prepare(`
+      UPDATE rule_templates
+      SET name = ?, description = ?, system_family = ?, version_label = ?
+      WHERE id = ? AND is_system_preset = 1
+    `);
+    const insertFieldIgnoreStmt = sqlite.prepare(`
+      INSERT OR IGNORE INTO template_fields (
+        id, template_id, section, field_key, label, field_type, formula_expr,
+        default_value, config, is_movement_stat, is_hp_stat, is_initiative_stat, is_defense_stat, display_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const updateFieldFlagsStmt = sqlite.prepare(`
+      UPDATE template_fields
+      SET is_movement_stat = ?, is_hp_stat = ?, is_initiative_stat = ?, is_defense_stat = ?
+      WHERE template_id = ? AND field_key = ?
+    `);
+
+    for (const preset of SYSTEM_TEMPLATE_PRESETS) {
+      const exists = checkTemplateStmt.get(preset.id);
+      if (!exists) {
+        insertTemplateStmt.run(
+          preset.id,
+          preset.name,
+          preset.description,
+          preset.systemFamily,
+          preset.versionLabel
+        );
+      } else {
+        updateSystemMetaStmt.run(
+          preset.name,
+          preset.description,
+          preset.systemFamily,
+          preset.versionLabel,
+          preset.id
+        );
+      }
+
+      const idPrefix = preset.id === OLD_DRAGON_TEMPLATE_ID ? 'od_field' : `${preset.id}_f`;
+      preset.fields.forEach((f, idx) => {
+        insertFieldIgnoreStmt.run(
+          `${idPrefix}_${f.fieldKey}`,
+          preset.id,
           f.section,
           f.fieldKey,
           f.label,
@@ -1035,11 +1064,21 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
           JSON.stringify(f.config),
           f.isMovementStat ? 1 : 0,
           f.isHpStat ? 1 : 0,
+          f.isInitiativeStat ? 1 : 0,
+          f.isDefenseStat ? 1 : 0,
           idx + 1
         );
+        updateFieldFlagsStmt.run(
+          f.isMovementStat ? 1 : 0,
+          f.isHpStat ? 1 : 0,
+          f.isInitiativeStat ? 1 : 0,
+          f.isDefenseStat ? 1 : 0,
+          preset.id,
+          f.fieldKey
+        );
       });
-    });
-  }
+    }
+  });
 
   function getTelemetry(): DatabaseTelemetry {
     let sizeBytes = 0;

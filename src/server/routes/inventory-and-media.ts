@@ -661,6 +661,29 @@ export function registerInventoryAndMediaRoutes(
       return reply.code(400).send({ error: 'Selecione o baú/local de destino.' });
     }
 
+    if (targetPinId && !isGm && item.container_pin_id !== targetPinId) {
+      const targetVehicle = db.sqlite
+        .prepare('SELECT name, max_cargo_kg FROM vehicles WHERE cargo_pin_id = ?')
+        .get(targetPinId) as { name: string; max_cargo_kg: number } | undefined;
+      if (targetVehicle) {
+        const existingItems = db.sqlite
+          .prepare("SELECT quantity, properties FROM items WHERE container_type = 'map_pin' AND container_pin_id = ?")
+          .all(targetPinId) as Array<{ quantity: number; properties: string }>;
+        let curKg = 0;
+        for (const ei of existingItems) {
+          const props = JSON.parse(ei.properties || '{}') as ItemProperties;
+          curKg += (Number(ei.quantity) || 1) * (Number(props.weightKg) || 0);
+        }
+        const movingProps = JSON.parse(String(item.properties || '{}')) as ItemProperties;
+        const movingKg = (Number(item.quantity) || 1) * (Number(movingProps.weightKg) || 0);
+        if (movingKg > 0 && curKg + movingKg > Number(targetVehicle.max_cargo_kg) + 1e-6) {
+          return reply.code(409).send({
+            error: `Capacidade do bagageiro de ${targetVehicle.name} excedida (${(curKg + movingKg).toFixed(1)}kg / ${targetVehicle.max_cargo_kg}kg).`,
+          });
+        }
+      }
+    }
+
     const inferredEvent: ItemHistoryEventType =
       d.eventType ??
       (d.toContainerType === 'lost_destroyed'
