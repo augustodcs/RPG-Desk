@@ -302,6 +302,36 @@ describe('Stage 8 End-to-End Invariants (Chest Selection & Direct Delete, Custom
     });
     const mapId = mapRes.data.id;
 
+    // Room Creation + Editing (`POST /api/maps/:mapId/rooms` + `PATCH /api/rooms/:roomId`)
+    const roomCreate = await callApi<{ id: string }>(`/api/maps/${mapId}/rooms`, {
+      method: 'POST',
+      token: gmToken,
+      json: {
+        name: 'Antessala',
+        description: 'Entrada de pedra',
+        color: '#d97706',
+        visibilityScope: 'gm_only',
+        polygonPoints: [
+          { x: 0, y: 0 },
+          { x: 3, y: 0 },
+          { x: 3, y: 3 },
+          { x: 0, y: 3 },
+        ],
+      },
+    });
+    expect(roomCreate.status).toBe(200);
+
+    const roomEdit = await callApi(`/api/rooms/${roomCreate.data.id}`, {
+      method: 'PATCH',
+      token: gmToken,
+      json: {
+        name: 'Salão da Guarda',
+        visibilityScope: 'public',
+        color: '#10b981',
+      },
+    });
+    expect(roomEdit.status).toBe(200);
+
     // Locked Door between (2,0)-(2,1)
     const doorRes = await callApi<{ id: string }>(`/api/maps/${mapId}/walls`, {
       method: 'POST',

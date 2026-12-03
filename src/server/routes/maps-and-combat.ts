@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import sharp from 'sharp';
 import type { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
+import { detectRawImageMeta, loadSharp } from '../lib/sharp-loader.js';
 import { rollUniformDie } from '../../shared/engine/dice.js';
 import {
   carveOpeningInCollinearWalls,
@@ -1082,10 +1082,19 @@ export function registerMapsAndCombatRoutes(
         if (fs.existsSync(mediaFile)) {
           try {
             const fileBuf = await fs.promises.readFile(mediaFile);
-            const meta = await sharp(fileBuf).metadata();
-            if (meta.width && meta.height) {
-              widthPx = meta.width;
-              heightPx = meta.height;
+            const sharpFn = await loadSharp();
+            if (sharpFn) {
+              const meta = await sharpFn(fileBuf).metadata();
+              if (meta.width && meta.height) {
+                widthPx = meta.width;
+                heightPx = meta.height;
+              }
+            } else {
+              const rawMeta = detectRawImageMeta(fileBuf);
+              if (rawMeta) {
+                widthPx = rawMeta.width;
+                heightPx = rawMeta.height;
+              }
             }
           } catch {
             // Keep fallback dimensions
@@ -1356,8 +1365,14 @@ export function registerMapsAndCombatRoutes(
         const campFolder = parts[0]!;
         const oldFile = path.join(db.mediaDir, campFolder, path.basename(parts[1]!));
         if (fs.existsSync(oldFile)) {
+          const sharpFn = await loadSharp();
+          if (!sharpFn) {
+            return reply
+              .code(501)
+              .send({ error: 'Rotação física indisponível neste ambiente sem o módulo sharp.' });
+          }
           const oldBuf = await fs.promises.readFile(oldFile);
-          const rotated = await sharp(oldBuf)
+          const rotated = await sharpFn(oldBuf)
             .rotate(degrees)
             .webp({ quality: 86, effort: 4 })
             .toBuffer({ resolveWithObject: true });

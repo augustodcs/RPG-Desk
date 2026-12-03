@@ -545,15 +545,17 @@ export function MapWorkspacePanel({
   const [rectAutoRoomName, setRectAutoRoomName] = useState<string>('');
   const [undoWallBatches, setUndoWallBatches] = useState<string[][]>([]);
 
-  // Room Area Builder (`define_room` — 2-click rectangle or multi-vertex polygon)
+  // Room Area Builder (`define_room` — 2-click rectangle or multi-vertex polygon + Edit Room)
   const [roomShapeMode, setRoomShapeMode] = useState<'rect' | 'polygon'>('rect');
   const [roomDraftPoints, setRoomDraftPoints] = useState<MapRoomPoint[]>([]);
   const [newRoomModalPoints, setNewRoomModalPoints] = useState<MapRoomPoint[] | null>(null);
+  const [editingRoomId, setEditingRoomId] = useState<string | null>(null);
   const [roomName, setRoomName] = useState('');
   const [roomDesc, setRoomDesc] = useState('');
   const [roomColor, setRoomColor] = useState('#d97706');
   const [roomScope, setRoomScope] = useState<'public' | 'gm_only'>('public');
   const [roomEnvId, setRoomEnvId] = useState('');
+  const [roomSaveError, setRoomSaveError] = useState<string | null>(null);
 
   // Stage 4 Real-Time Map Pings & Teammate Token Drag Previews
   const [isPingMode, setIsPingMode] = useState(false);
@@ -759,10 +761,23 @@ export function MapWorkspacePanel({
         ev.key.toLowerCase() === 'z' &&
         undoWallBatches.length > 0 &&
         !newMapOpen &&
-        !newPinCoords
+        !newPinCoords &&
+        !newRoomModalPoints &&
+        !deleteMapConfirmOpen
       ) {
         ev.preventDefault();
         void handleUndoLastEdgeBatch();
+        return;
+      }
+
+      if (ev.key === 'Enter' && !newRoomModalPoints && roomDraftPoints.length >= 3) {
+        ev.preventDefault();
+        setEditingRoomId(null);
+        setRoomSaveError(null);
+        setNewRoomModalPoints([...roomDraftPoints]);
+        setRoomDraftPoints([]);
+        setRoomName('');
+        setRoomDesc('');
         return;
       }
 
@@ -774,6 +789,11 @@ export function MapWorkspacePanel({
       }
 
       if (ev.key === 'Escape') {
+        if (roomDraftPoints.length > 0) {
+          setRoomDraftPoints([]);
+          setSrStatusMessage('Traçado de cômodo cancelado.');
+          return;
+        }
         if (wallAnchor) {
           setWallAnchor(null);
           setChainOriginAnchor(null);
@@ -794,7 +814,14 @@ export function MapWorkspacePanel({
           setPinnedOpenPinId(null);
           return;
         }
-        if (isFullscreen && !document.fullscreenElement && !newMapOpen && !newPinCoords) {
+        if (
+          isFullscreen &&
+          !document.fullscreenElement &&
+          !newMapOpen &&
+          !newPinCoords &&
+          !newRoomModalPoints &&
+          !deleteMapConfirmOpen
+        ) {
           setIsFullscreen(false);
         }
       }
@@ -811,12 +838,15 @@ export function MapWorkspacePanel({
     undoWallBatches.length,
     handleUndoLastEdgeBatch,
     wallAnchor,
+    roomDraftPoints,
     isPingMode,
     placingCreatureId,
     hoveredPinId,
     pinnedOpenPinId,
     newMapOpen,
     newPinCoords,
+    newRoomModalPoints,
+    deleteMapConfirmOpen,
   ]);
 
   // NON-PASSIVE WHEEL & TOUCHPAD PINCH LISTENER: prevents browser page zoom while zooming map!
@@ -2072,6 +2102,7 @@ export function MapWorkspacePanel({
 
         if (roomShapeMode === 'rect') {
           if (roomDraftPoints.length === 0) {
+            setMoveError(null);
             setRoomDraftPoints([clickPt]);
           } else {
             const p1 = roomDraftPoints[0]!;
@@ -2079,8 +2110,11 @@ export function MapWorkspacePanel({
             const maxX = Math.max(p1.x, clickPt.x);
             const minY = Math.min(p1.y, clickPt.y);
             const maxY = Math.max(p1.y, clickPt.y);
-            setRoomDraftPoints([]);
-            if (maxX - minX >= 0.4 && maxY - minY >= 0.4) {
+            if (maxX - minX >= 0.25 && maxY - minY >= 0.25) {
+              setMoveError(null);
+              setRoomDraftPoints([]);
+              setEditingRoomId(null);
+              setRoomSaveError(null);
               setNewRoomModalPoints([
                 { x: minX, y: minY },
                 { x: maxX, y: minY },
@@ -2089,12 +2123,20 @@ export function MapWorkspacePanel({
               ]);
               setRoomName('');
               setRoomDesc('');
+            } else {
+              setMoveError(
+                'Clique em um canto oposto mais afastado do primeiro ponto para formar a área do cômodo.'
+              );
             }
           }
         } else {
+          const closeTolCells = Math.max(0.35, 16 / Math.max(12, effectiveSizePx * zoom));
           if (roomDraftPoints.length >= 3) {
             const first = roomDraftPoints[0]!;
-            if (Math.hypot(clickPt.x - first.x, clickPt.y - first.y) <= 0.45) {
+            if (Math.hypot(clickPt.x - first.x, clickPt.y - first.y) <= closeTolCells) {
+              setMoveError(null);
+              setEditingRoomId(null);
+              setRoomSaveError(null);
               setNewRoomModalPoints([...roomDraftPoints]);
               setRoomDraftPoints([]);
               setRoomName('');
@@ -2102,6 +2144,7 @@ export function MapWorkspacePanel({
               return;
             }
           }
+          setMoveError(null);
           setRoomDraftPoints((prev) => [...prev, clickPt]);
         }
         return;
@@ -3532,6 +3575,8 @@ export function MapWorkspacePanel({
                       <button
                         type="button"
                         onClick={() => {
+                          setEditingRoomId(null);
+                          setRoomSaveError(null);
                           setNewRoomModalPoints([...roomDraftPoints]);
                           setRoomDraftPoints([]);
                           setRoomName('');
@@ -3540,7 +3585,7 @@ export function MapWorkspacePanel({
                         className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
                         style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
                       >
-                        Concluir Cômodo
+                        Concluir Cômodo (Enter)
                       </button>
                     )}
                     {roomDraftPoints.length > 0 && (
@@ -3558,7 +3603,7 @@ export function MapWorkspacePanel({
 
                 {mapRooms.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <span style={{ color: 'var(--fg-muted)' }}>Cômodos neste mapa:</span>
+                    <span style={{ color: 'var(--fg-muted)' }}>Cômodos neste mapa (clique p/ editar):</span>
                     {mapRooms.map((rm: MapRoomRecord) => (
                       <span
                         key={rm.id}
@@ -3568,21 +3613,37 @@ export function MapWorkspacePanel({
                           background: 'var(--bg-surface)',
                         }}
                       >
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            width: '8px',
-                            height: '8px',
-                            borderRadius: '999px',
-                            background: rm.color,
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRoomId(rm.id);
+                            setRoomSaveError(null);
+                            setRoomName(rm.name);
+                            setRoomDesc(rm.description ?? '');
+                            setRoomColor(rm.color || '#d97706');
+                            setRoomScope(rm.visibilityScope === 'gm_only' ? 'gm_only' : 'public');
+                            setRoomEnvId(rm.environmentStateId ?? '');
+                            setNewRoomModalPoints(rm.polygonPoints);
                           }}
-                        />
-                        <span>{rm.name}</span>
-                        {rm.visibilityScope === 'gm_only' && (
-                          <span className="text-[10px]" style={{ color: 'var(--accent-amber)' }}>
-                            (GM)
-                          </span>
-                        )}
+                          className="inline-flex items-center gap-1.5 cursor-pointer bg-transparent border-0 p-0 font-semibold"
+                          style={{ color: 'var(--fg-primary)' }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: '8px',
+                              height: '8px',
+                              borderRadius: '999px',
+                              background: rm.color,
+                            }}
+                          />
+                          <span>{rm.name}</span>
+                          {rm.visibilityScope === 'gm_only' && (
+                            <span className="text-[10px]" style={{ color: 'var(--accent-amber)' }}>
+                              (GM)
+                            </span>
+                          )}
+                        </button>
                         <button
                           type="button"
                           aria-label={`Remover cômodo ${rm.name}`}
@@ -7284,6 +7345,7 @@ export function MapWorkspacePanel({
             <span className="font-semibold">Título</span>
             <input
               required
+              autoFocus
               placeholder="Ex: Fonte Central"
               value={pinTitle}
               onChange={(e) => setPinTitle(e.target.value)}
@@ -7374,16 +7436,25 @@ export function MapWorkspacePanel({
 
       <LightDismissDialog
         open={Boolean(newRoomModalPoints)}
-        onClose={() => setNewRoomModalPoints(null)}
-        title="Novo Cômodo / Área no Mapa"
+        onClose={() => {
+          setNewRoomModalPoints(null);
+          setEditingRoomId(null);
+          setRoomSaveError(null);
+        }}
+        title={editingRoomId ? 'Editar Cômodo / Área no Mapa' : 'Novo Cômodo / Área no Mapa'}
         subtitle="Durante a aventura, os personagens posicionados nesta área exibem a tag automática do cômodo."
       >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!currentMap || !newRoomModalPoints || !roomName.trim()) return;
-            void apiFetch(`/api/maps/${currentMap.id}/rooms`, {
-              method: 'POST',
+            setRoomSaveError(null);
+            const url = editingRoomId
+              ? `/api/rooms/${editingRoomId}`
+              : `/api/maps/${currentMap.id}/rooms`;
+            const method = editingRoomId ? 'PATCH' : 'POST';
+            void apiFetch(url, {
+              method,
               json: {
                 name: roomName.trim(),
                 description: roomDesc.trim(),
@@ -7392,10 +7463,17 @@ export function MapWorkspacePanel({
                 environmentStateId: roomEnvId || null,
                 polygonPoints: newRoomModalPoints,
               },
-            }).then(() => {
-              setNewRoomModalPoints(null);
-              return onRefresh();
-            });
+            })
+              .then(() => {
+                setNewRoomModalPoints(null);
+                setEditingRoomId(null);
+                return onRefresh();
+              })
+              .catch((err: unknown) => {
+                setRoomSaveError(
+                  err instanceof Error ? err.message : 'Erro ao salvar dados do cômodo.'
+                );
+              });
           }}
           className="flex flex-col gap-3 text-xs"
         >
@@ -7403,6 +7481,7 @@ export function MapWorkspacePanel({
             <span className="font-semibold">Nome do Cômodo</span>
             <input
               required
+              autoFocus
               placeholder="Ex: Salão do Trono, Cozinha, Pátio Interno..."
               value={roomName}
               onChange={(e) => setRoomName(e.target.value)}
@@ -7465,10 +7544,20 @@ export function MapWorkspacePanel({
             />
           </label>
 
+          {roomSaveError && (
+            <div role="alert" className="font-semibold" style={{ color: 'var(--status-err)' }}>
+              {roomSaveError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setNewRoomModalPoints(null)}
+              onClick={() => {
+                setNewRoomModalPoints(null);
+                setEditingRoomId(null);
+                setRoomSaveError(null);
+              }}
               className="px-4 py-2 rounded-xl border cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
@@ -7479,7 +7568,7 @@ export function MapWorkspacePanel({
               className="px-4 py-2 rounded-xl font-bold cursor-pointer"
               style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
             >
-              Salvar Cômodo
+              {editingRoomId ? 'Salvar Alterações' : 'Salvar Cômodo'}
             </button>
           </div>
         </form>

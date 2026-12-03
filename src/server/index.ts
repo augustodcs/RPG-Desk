@@ -248,12 +248,18 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
       root: clientDistDir,
       prefix: '/',
       wildcard: false,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
+      },
     });
 
     app.setNotFoundHandler(async (req, reply) => {
       if (req.url.startsWith('/api/')) {
         return reply.code(404).send({ error: 'Rota de API não encontrada.' });
       }
+      reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
       return reply.sendFile('index.html');
     });
   }
@@ -627,6 +633,11 @@ export async function startRpgDeskServer(options: StartServerOptions = {}) {
   process.on('SIGTERM', () => {
     void shutdown().then(() => process.exit(0));
   });
+  if (typeof process.send === 'function') {
+    process.on('disconnect', () => {
+      void shutdown().then(() => process.exit(0));
+    });
+  }
   process.on('message', (msg: unknown) => {
     if (typeof msg === 'object' && msg !== null && (msg as { cmd?: string }).cmd === 'shutdown') {
       void shutdown().then(() => process.exit(0));

@@ -26,18 +26,16 @@ O **RPG Desk** centraliza a condução de campanhas de RPG (tendo **Old Dragon**
 ## Como Instalar e Usar no Windows 11
 
 ### Pré-requisitos
-- **Windows 11** (ou 10+)
-- **Node.js 22 LTS+** (compatível também com Node 24/26+)
+- **Windows 11** (ou Windows 10+)
+- **Node.js 22 LTS+** instalado ([nodejs.org](https://nodejs.org) — compatível com Node 22, 24 e 26+)
 
-### 1. Primeira Instalação (ou após clonar pelo GitHub Desktop)
-```powershell
-npm install
-npm run build
-```
-
-### 2. Iniciar no Dia a Dia (1 Clique)
-- Dê um duplo clique no arquivo **[`Iniciar RPG Desk.cmd`](./Iniciar%20RPG%20Desk.cmd)** na pasta do projeto (você pode criar um atalho dele na Área de Trabalho ou Menu Iniciar), **ou** execute:
+### 1. Iniciar em 1 Clique (Clonado via Git ou Baixado em `.zip` do GitHub)
+- Dê um duplo clique no arquivo **[`Iniciar RPG Desk.cmd`](./Iniciar%20RPG%20Desk.cmd)** na pasta do projeto (você pode criar um atalho dele na Área de Trabalho ou Menu Iniciar).
+  - **Na primeira execução**, o próprio `Iniciar RPG Desk.cmd` detecta automaticamente se `node_modules` ou os arquivos compilados ainda não existem, executa o `npm install` e o `npm run build` sozinho, baixa o binário local do Electron e abre o **Mini Console**!
+- Caso prefira instalar manualmente pelo terminal (PowerShell / CMD):
   ```powershell
+  npm install
+  npm run build
   npm run start:fast
   ```
 - O **Mini Console** abrirá exibindo o endereço da rede Wi-Fi (ex.: `http://192.168.1.12:3000`) e o **QR Code**.
@@ -46,10 +44,11 @@ npm run build
 
 ### Scripts Úteis de Desenvolvimento
 ```powershell
-npm run dev         # Hot-reload de Servidor + Frontend Vite
-npm run typecheck   # Verificação estrita de tipos (Cliente + Servidor)
-npm test            # Suíte automatizada Vitest (Etapas 0.5 a 4)
-npm run build       # Gera ícones + compila Cliente, Servidor e Host Electron
+npm run dev          # Hot-reload de Servidor + Frontend Vite
+npm run start:server # Inicia apenas o servidor HTTP/WebSocket na porta 3000 (sem Electron)
+npm run typecheck    # Verificação estrita de tipos (Cliente + Servidor)
+npm test             # Suíte automatizada Vitest (Etapas 1 a 8)
+npm run build        # Gera ícones + compila Cliente, Servidor e Host Electron
 ```
 
 > **Persistência, Backup e GitHub Desktop:** Seus bancos de dados (`data/rpgdesk.db` em modo `WAL`), imagens enviadas (`data/media/`) e backups compactados (`data/backups/*.zip`) ficam isolados na pasta `data/` (ignorada pelo `.gitignore`). Você pode publicar commits, trocar de branch ou atualizar o código pelo **GitHub Desktop** sem jamais perder ou expor suas campanhas.

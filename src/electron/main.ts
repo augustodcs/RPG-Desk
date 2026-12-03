@@ -1,6 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -22,6 +23,8 @@ const dataDir = app.isPackaged
   : path.join(rootDir, 'data');
 
 const DEFAULT_PORT = Number(process.env.PORT ?? 3000);
+let activePort = DEFAULT_PORT;
+let externalServerAttached = false;
 const hostControlToken = crypto.randomBytes(24).toString('hex');
 
 let tray: Tray | null = null;
@@ -46,9 +49,16 @@ function addHostLog(level: LogEntry['level'], source: LogEntry['source'], messag
   if (hostLogs.length > 60) hostLogs.pop();
 }
 
+function getLoginItemArgs(): string[] {
+  return app.isPackaged ? ['--background'] : [rootDir, '--background'];
+}
+
 function getAutoStartSetting(): boolean {
   try {
-    return app.getLoginItemSettings().openAtLogin;
+    return app.getLoginItemSettings({
+      path: process.execPath,
+      args: getLoginItemArgs(),
+    }).openAtLogin;
   } catch {
     return false;
   }
@@ -58,11 +68,11 @@ function createFallbackStatus(state: ServiceState): ServiceStatus {
   const cpus = os.cpus();
   return {
     state,
-    port: DEFAULT_PORT,
+    port: activePort,
     startedAt: null,
     uptimeSeconds: 0,
-    localUrl: `http://localhost:${DEFAULT_PORT}`,
-    primaryLanUrl: `http://localhost:${DEFAULT_PORT}`,
+    localUrl: `http://localhost:${activePort}`,
+    primaryLanUrl: `http://localhost:${activePort}`,
     lanEndpoints: [],
     qrCodeDataUrl: currentStatus?.qrCodeDataUrl ?? null,
     connectedDevices: [],
@@ -91,7 +101,15 @@ function createFallbackStatus(state: ServiceState): ServiceStatus {
 function resolveNodeExecutable(): { command: string; env: NodeJS.ProcessEnv } {
   const candidates = [
     process.env.RPG_DESK_NODE_BIN,
+    process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'nodejs', 'node.exe') : null,
     'C:\\Program Files\\nodejs\\node.exe',
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'Programs', 'nodejs', 'node.exe')
+      : null,
+    process.env.NVM_SYMLINK ? path.join(process.env.NVM_SYMLINK, 'node.exe') : null,
+    process.env.USERPROFILE
+      ? path.join(process.env.USERPROFILE, 'scoop', 'apps', 'nodejs', 'current', 'node.exe')
+      : null,
   ].filter((p): p is string => Boolean(p));
 
   for (const candidate of candidates) {
@@ -100,11 +118,68 @@ function resolveNodeExecutable(): { command: string; env: NodeJS.ProcessEnv } {
     }
   }
 
-  // Fallback to system PATH `node` or Electron's embedded Node
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync('where.exe', ['node'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2000,
+      });
+      const firstLine = out
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((s) => s.length > 0 && fs.existsSync(s));
+      if (firstLine) {
+        return { command: firstLine, env: { ...process.env } };
+      }
+    } catch {
+      // Fallback to PATH lookup
+    }
+  }
+
   return {
     command: 'node',
     env: { ...process.env },
   };
+}
+
+async function probeRunningRpgDeskStatus(port: number): Promise<ServiceStatus | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
+    const res = await fetch(`http://127.0.0.1:${port}/api/service/status`, {
+      headers: { 'x-rpgdesk-host-token': hostControlToken },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const payload = (await res.json()) as ServiceStatus;
+    if (payload && payload.state === 'running' && typeof payload.port === 'number') {
+      return payload;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isTcpPortFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.once('listening', () => {
+      srv.close(() => resolve(true));
+    });
+    srv.listen(port, '0.0.0.0');
+  });
+}
+
+async function pickAvailablePort(preferredPort: number): Promise<number> {
+  if (await isTcpPortFree(preferredPort)) return preferredPort;
+  for (let p = preferredPort + 1; p <= preferredPort + 15; p++) {
+    if (await isTcpPortFree(p)) return p;
+  }
+  return preferredPort;
 }
 
 function broadcastStatusToWindow() {
@@ -116,9 +191,9 @@ function broadcastStatusToWindow() {
 }
 
 async function pollServerStatus() {
-  if (!serverChild || currentStatus.state === 'paused') return;
+  if ((!serverChild && !externalServerAttached) || currentStatus.state === 'paused') return;
   try {
-    const res = await fetch(`http://127.0.0.1:${DEFAULT_PORT}/api/service/status`, {
+    const res = await fetch(`http://127.0.0.1:${activePort}/api/service/status`, {
       headers: { 'x-rpgdesk-host-token': hostControlToken },
     });
     if (res.ok) {
@@ -137,14 +212,27 @@ async function pollServerStatus() {
         recentLogs: mergedLogs.slice(0, 45),
       };
       broadcastStatusToWindow();
+    } else if (externalServerAttached) {
+      externalServerAttached = false;
     }
   } catch {
-    // Ignore transient startup poll failures while server binds socket
+    if (externalServerAttached) {
+      externalServerAttached = false;
+      void startServerProcess();
+    }
+  }
+}
+
+function ensurePollTimer() {
+  if (!pollTimer) {
+    pollTimer = setInterval(() => {
+      void pollServerStatus();
+    }, 2500);
   }
 }
 
 async function startServerProcess(): Promise<ServiceStatus> {
-  if (serverChild) {
+  if (serverChild || externalServerAttached) {
     await pollServerStatus();
     return currentStatus;
   }
@@ -156,15 +244,57 @@ async function startServerProcess(): Promise<ServiceStatus> {
   addHostLog('info', 'host', 'Iniciando motor local do RPG Desk...');
   broadcastStatusToWindow();
 
+  // 1. Check if an instance of RPG Desk Server is already active on DEFAULT_PORT
+  const alreadyRunning = await probeRunningRpgDeskStatus(DEFAULT_PORT);
+  if (alreadyRunning) {
+    activePort = alreadyRunning.port;
+    externalServerAttached = true;
+    addHostLog(
+      'info',
+      'host',
+      `Conectado ao servidor RPG Desk já ativo na porta ${activePort}.`
+    );
+    currentStatus = {
+      ...alreadyRunning,
+      autoStartWindows: getAutoStartSetting(),
+    };
+    broadcastStatusToWindow();
+    ensurePollTimer();
+    return currentStatus;
+  }
+
+  // 2. Verify compiled server entry
   const serverEntry = path.join(rootDir, 'dist-server', 'server', 'index.js');
   if (!fs.existsSync(serverEntry)) {
-    addHostLog('error', 'host', `Arquivo compilado do servidor não encontrado em ${serverEntry}`);
+    addHostLog(
+      'error',
+      'host',
+      `Arquivo compilado do servidor não encontrado em ${serverEntry}. Execute "npm run build" ou use "Iniciar RPG Desk.cmd".`
+    );
     currentStatus = { ...createFallbackStatus('error'), recentLogs: hostLogs.slice(0, 40) };
     broadcastStatusToWindow();
     return currentStatus;
   }
 
+  // 3. Pick DEFAULT_PORT if free, or fallback cleanly if another third-party program holds port 3000
+  const chosenPort = await pickAvailablePort(DEFAULT_PORT);
+  if (chosenPort !== DEFAULT_PORT) {
+    addHostLog(
+      'warn',
+      'host',
+      `Porta ${DEFAULT_PORT} em uso por outro programa; iniciando RPG Desk na porta ${chosenPort}.`
+    );
+  }
+  activePort = chosenPort;
+
   const { command, env } = resolveNodeExecutable();
+  const cleanEnv: NodeJS.ProcessEnv = {
+    ...env,
+    PORT: String(activePort),
+    RPG_DESK_DATA_DIR: dataDir,
+    RPG_DESK_HOST_TOKEN: hostControlToken,
+  };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -175,19 +305,36 @@ async function startServerProcess(): Promise<ServiceStatus> {
       }
     };
 
-    const child = spawn(command, [serverEntry], {
-      cwd: rootDir,
-      env: {
-        ...env,
-        PORT: String(DEFAULT_PORT),
-        RPG_DESK_DATA_DIR: dataDir,
-        RPG_DESK_HOST_TOKEN: hostControlToken,
-      },
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      windowsHide: true,
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(command, ['--no-warnings', serverEntry], {
+        cwd: rootDir,
+        env: cleanEnv,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      addHostLog('error', 'host', `Falha ao iniciar Node.js (${command}): ${msg}`);
+      currentStatus = { ...createFallbackStatus('error'), recentLogs: hostLogs.slice(0, 40) };
+      broadcastStatusToWindow();
+      finish();
+      return;
+    }
 
     serverChild = child;
+
+    child.on('error', (err) => {
+      serverChild = null;
+      addHostLog(
+        'error',
+        'host',
+        `Não foi possível executar o Node.js (${command}): ${err.message}. Verifique se o Node.js 22+ está instalado.`
+      );
+      currentStatus = { ...createFallbackStatus('error'), recentLogs: hostLogs.slice(0, 40) };
+      broadcastStatusToWindow();
+      finish();
+    });
 
     child.on('message', (msg: unknown) => {
       if (typeof msg !== 'object' || msg === null) return;
@@ -209,37 +356,49 @@ async function startServerProcess(): Promise<ServiceStatus> {
 
     child.stderr?.on('data', (chunk: Buffer) => {
       const line = chunk.toString('utf8').trim();
-      if (line) {
-        addHostLog('error', 'server', line.slice(0, 240));
-        broadcastStatusToWindow();
-      }
+      if (!line || line.includes('ExperimentalWarning')) return;
+      addHostLog('error', 'server', line.slice(0, 240));
+      broadcastStatusToWindow();
     });
 
     child.on('exit', (code) => {
       serverChild = null;
       if (!isQuitting && currentStatus.state !== 'paused') {
-        addHostLog('error', 'host', `Processo do servidor encerrou inesperadamente (código ${code ?? -1}).`);
+        addHostLog(
+          'error',
+          'host',
+          `Processo do servidor encerrou inesperadamente (código ${code ?? -1}).`
+        );
         currentStatus = { ...createFallbackStatus('error'), recentLogs: hostLogs.slice(0, 40) };
         broadcastStatusToWindow();
       }
       finish();
     });
 
-    // Safety timeout in case IPC ready takes longer than 3.5s
-    setTimeout(finish, 3500);
+    // Safety timeout in case IPC ready takes longer than 4.5s
+    setTimeout(finish, 4500);
   });
 
-  if (!pollTimer) {
-    pollTimer = setInterval(() => {
-      void pollServerStatus();
-    }, 2500);
-  }
-
+  ensurePollTimer();
   await pollServerStatus();
   return currentStatus;
 }
 
 async function stopServerProcess(markPaused = true): Promise<ServiceStatus> {
+  if (externalServerAttached && !serverChild) {
+    externalServerAttached = false;
+    if (markPaused) {
+      addHostLog(
+        'warn',
+        'host',
+        'Console desconectado do servidor externo; clique em Iniciar para subir instância própria.'
+      );
+      currentStatus = { ...createFallbackStatus('paused'), recentLogs: hostLogs.slice(0, 40) };
+      broadcastStatusToWindow();
+    }
+    return currentStatus;
+  }
+
   if (!serverChild) {
     if (markPaused) {
       currentStatus = { ...createFallbackStatus('paused'), recentLogs: hostLogs.slice(0, 40) };
@@ -378,7 +537,8 @@ function refreshTrayAppearance() {
       click: (menuItem) => {
         app.setLoginItemSettings({
           openAtLogin: menuItem.checked,
-          args: ['--background'],
+          path: process.execPath,
+          args: getLoginItemArgs(),
         });
         broadcastStatusToWindow();
       },
@@ -397,7 +557,9 @@ function refreshTrayAppearance() {
 
 function setupSystemTray() {
   const iconPath = getTrayIconPath(currentStatus.state);
-  tray = new Tray(nativeImage.createFromPath(iconPath));
+  tray = new Tray(
+    fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty()
+  );
 
   tray.on('click', () => {
     showConsoleWindow();
@@ -479,7 +641,7 @@ function showConsoleWindow() {
 }
 
 async function triggerBackupViaHttp(): Promise<BackupInfo> {
-  const res = await fetch(`http://127.0.0.1:${DEFAULT_PORT}/api/service/backup`, {
+  const res = await fetch(`http://127.0.0.1:${activePort}/api/service/backup`, {
     method: 'POST',
     headers: { 'x-rpgdesk-host-token': hostControlToken },
   });
@@ -514,6 +676,9 @@ if (!gotSingleLock) {
 } else {
   app.on('second-instance', () => {
     showConsoleWindow();
+    if (!serverChild && !externalServerAttached && currentStatus.state === 'error') {
+      void startServerProcess();
+    }
   });
 
   app.whenReady().then(async () => {
@@ -544,7 +709,8 @@ if (!gotSingleLock) {
     ipcMain.handle('host:set-autostart', async (_e, enabled: boolean) => {
       app.setLoginItemSettings({
         openAtLogin: Boolean(enabled),
-        args: ['--background'],
+        path: process.execPath,
+        args: getLoginItemArgs(),
       });
       broadcastStatusToWindow();
       return getAutoStartSetting();

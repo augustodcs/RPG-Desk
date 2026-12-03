@@ -1,12 +1,26 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import sharp from 'sharp';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const iconsDir = path.join(rootDir, 'assets', 'icons');
 const publicDir = path.join(rootDir, 'src', 'client', 'public');
+
+const REQUIRED_EXISTING_ICONS = [
+  path.join(iconsDir, 'app.ico'),
+  path.join(iconsDir, 'tray-running.ico'),
+  path.join(iconsDir, 'tray-stopped.ico'),
+  path.join(iconsDir, 'tray-error.ico'),
+  path.join(publicDir, 'favicon.svg'),
+  path.join(publicDir, 'pwa-192.png'),
+  path.join(publicDir, 'pwa-512.png'),
+];
+
+function allCommittedIconsPresent() {
+  return REQUIRED_EXISTING_ICONS.every((p) => fsSync.existsSync(p));
+}
 
 /**
  * Packs multiple PNG buffers (sizes <= 256) into a valid Windows .ico file.
@@ -44,7 +58,7 @@ function buildIcoFromPngs(frames) {
   return Buffer.concat([header, ...entries, ...payloads]);
 }
 
-async function renderIco(svgPath, icoOutPath, sizes) {
+async function renderIco(sharp, svgPath, icoOutPath, sizes) {
   const svgBuffer = await fs.readFile(svgPath);
   const frames = [];
   for (const size of sizes) {
@@ -62,11 +76,28 @@ async function main() {
   await fs.mkdir(iconsDir, { recursive: true });
   await fs.mkdir(publicDir, { recursive: true });
 
+  let sharp = null;
+  try {
+    const mod = await import('sharp');
+    sharp = mod.default;
+  } catch (err) {
+    if (allCommittedIconsPresent()) {
+      console.log(
+        '[generate-icons] Modulo nativo sharp indisponivel; usando icones pre-gerados do repositorio.'
+      );
+      return;
+    }
+    throw new Error(
+      `Pacote 'sharp' nao encontrado e icones pre-gerados ausentes. Execute "npm install" na pasta do projeto antes do build. Detalhe: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
   const logoSvgPath = path.join(iconsDir, 'logo.svg');
   const logoSvg = await fs.readFile(logoSvgPath);
 
   // 1. Main Windows 11 App Icon (.ico with 16..256px)
   await renderIco(
+    sharp,
     logoSvgPath,
     path.join(iconsDir, 'app.ico'),
     [16, 24, 32, 48, 64, 128, 256]
@@ -95,6 +126,7 @@ async function main() {
   for (const state of ['running', 'stopped', 'error']) {
     const svgFile = path.join(iconsDir, `tray-${state}.svg`);
     await renderIco(
+      sharp,
       svgFile,
       path.join(iconsDir, `tray-${state}.ico`),
       [16, 20, 24, 32, 48, 64]

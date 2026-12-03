@@ -7,12 +7,14 @@ interface LightDismissDialogProps {
   title: string;
   subtitle?: string;
   size?: 'sm' | 'md' | 'lg' | 'xl';
+  closeOnBackdrop?: boolean;
   children: React.ReactNode;
 }
 
 /**
- * Accessible native <dialog> modal using `closedby="any"` + showModal()
- * Adapts to Desktop monitor sizes (`sm`..`xl`) and docks as a Bottom Sheet on Mobile.
+ * Accessible native <dialog> modal using showModal() + CloseWatcher (`closedby="closerequest"`)
+ * and gesture-safe backdrop light-dismiss that never closes prematurely when opened from canvas pointerdown
+ * or when selecting native <select> options extending outside the dialog box.
  */
 export function LightDismissDialog({
   open,
@@ -20,18 +22,27 @@ export function LightDismissDialog({
   title,
   subtitle,
   size = 'sm',
+  closeOnBackdrop = true,
   children,
 }: LightDismissDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const openedAtRef = useRef<number>(0);
+  const pressedOutsideRef = useRef<boolean>(false);
   const titleId = useId();
+
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
     if (open && !dialog.open) {
+      pressedOutsideRef.current = false;
+      openedAtRef.current = performance.now();
       dialog.showModal();
     } else if (!open && dialog.open) {
+      pressedOutsideRef.current = false;
       dialog.close();
     }
   }, [open]);
@@ -41,43 +52,63 @@ export function LightDismissDialog({
     if (!dialog) return;
 
     const handleClose = () => {
-      onClose();
+      pressedOutsideRef.current = false;
+      dialog.returnValue = '';
+      onCloseRef.current();
     };
     dialog.addEventListener('close', handleClose);
 
-    let cleanupBackdropPointer: (() => void) | undefined;
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      const isOutside = (event: PointerEvent) => {
-        const rect = dialog.getBoundingClientRect();
-        return (
-          event.clientX < rect.left ||
-          event.clientX > rect.right ||
-          event.clientY < rect.top ||
-          event.clientY > rect.bottom
-        );
-      };
-      let pressedOutside = false;
-      const onPointerDown = (event: PointerEvent) => {
-        pressedOutside = isOutside(event);
-      };
-      const onPointerUp = (event: PointerEvent) => {
-        if (pressedOutside && isOutside(event)) {
-          dialog.close();
-        }
-      };
-      dialog.addEventListener('pointerdown', onPointerDown);
-      dialog.addEventListener('pointerup', onPointerUp);
-      cleanupBackdropPointer = () => {
-        dialog.removeEventListener('pointerdown', onPointerDown);
-        dialog.removeEventListener('pointerup', onPointerUp);
-      };
-    }
+    const isBackdropPoint = (event: PointerEvent) => {
+      if (event.target !== dialog) return false;
+      const rect = dialog.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return false;
+      return (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      );
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (!closeOnBackdrop || !dialog.open) {
+        pressedOutsideRef.current = false;
+        return;
+      }
+      // Ignore pointer events originating from the same gesture that just opened the modal
+      if (performance.now() - openedAtRef.current < 140) {
+        pressedOutsideRef.current = false;
+        return;
+      }
+      pressedOutsideRef.current = isBackdropPoint(event);
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      if (!closeOnBackdrop || !dialog.open) {
+        pressedOutsideRef.current = false;
+        return;
+      }
+      if (
+        pressedOutsideRef.current &&
+        performance.now() - openedAtRef.current >= 140 &&
+        isBackdropPoint(event)
+      ) {
+        pressedOutsideRef.current = false;
+        dialog.close();
+        return;
+      }
+      pressedOutsideRef.current = false;
+    };
+
+    dialog.addEventListener('pointerdown', onPointerDown);
+    dialog.addEventListener('pointerup', onPointerUp);
 
     return () => {
       dialog.removeEventListener('close', handleClose);
-      cleanupBackdropPointer?.();
+      dialog.removeEventListener('pointerdown', onPointerDown);
+      dialog.removeEventListener('pointerup', onPointerUp);
     };
-  }, [onClose]);
+  }, [closeOnBackdrop]);
 
   return (
     <dialog
@@ -85,7 +116,7 @@ export function LightDismissDialog({
       data-size={size}
       className="rpg-dialog"
       aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: 'closerequest' } as Record<string, string>)}
     >
       <div className="flex flex-col max-h-[inherit]">
         <div

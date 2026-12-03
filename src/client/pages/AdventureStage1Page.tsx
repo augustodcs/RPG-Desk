@@ -128,6 +128,7 @@ export function AdventureStage1Page() {
   const [itemCreatureId, setItemCreatureId] = useState('');
   const [itemPinId, setItemPinId] = useState('');
   const [itemVisibility, setItemVisibility] = useState<VisibilityScope>('public');
+  const [itemError, setItemError] = useState<string | null>(null);
 
   // Transfer & History Modals
   const [transferItem, setTransferItem] = useState<ItemRecord | null>(null);
@@ -373,16 +374,27 @@ export function AdventureStage1Page() {
     defaultContainerType: ItemContainerType,
     defaultEntityId?: string
   ) {
-    setItemContainerType(defaultContainerType);
+    setItemError(null);
+    const eligibleCreatures =
+      workspace?.creatures.filter(
+        (c) =>
+          c.kind !== 'monster_template' &&
+          (isGm || c.ownerUserId === user?.id || c.controllerUserId === user?.id)
+      ) ?? [];
+    const hasChests = (workspace?.lootContainers.length ?? 0) > 0;
+    const effectiveType =
+      defaultContainerType === 'map_pin' && !hasChests ? 'creature' : defaultContainerType;
+
+    setItemContainerType(effectiveType);
     setItemCreatureId(
-      defaultContainerType === 'creature'
-        ? (defaultEntityId ?? workspace?.creatures[0]?.id ?? '')
-        : (workspace?.creatures[0]?.id ?? '')
+      defaultContainerType === 'creature' && defaultEntityId
+        ? defaultEntityId
+        : (eligibleCreatures[0]?.id ?? '')
     );
     setItemPinId(
-      defaultContainerType === 'map_pin'
-        ? (defaultEntityId ?? workspace?.lootContainers[0]?.id ?? '')
-        : (workspace?.lootContainers[0]?.id ?? '')
+      defaultContainerType === 'map_pin' && defaultEntityId
+        ? defaultEntityId
+        : (selectedPinId ?? workspace?.lootContainers[0]?.id ?? '')
     );
     setItemName('');
     setItemDesc('');
@@ -402,30 +414,35 @@ export function AdventureStage1Page() {
   async function handleCreateItem(e: React.FormEvent) {
     e.preventDefault();
     if (!adventureId) return;
-    await apiFetch(`/api/adventures/${adventureId}/items`, {
-      method: 'POST',
-      json: {
-        name: itemName,
-        description: itemDesc,
-        imageUrl: itemImageUrl,
-        quantity: Number(itemQty) || 1,
-        properties: {
-          weightKg: itemWeight ? Number(itemWeight) : undefined,
-          damageFormula: itemDmg || undefined,
-          armorBonus: itemArmor ? Number(itemArmor) : undefined,
+    setItemError(null);
+    try {
+      await apiFetch(`/api/adventures/${adventureId}/items`, {
+        method: 'POST',
+        json: {
+          name: itemName,
+          description: itemDesc,
+          imageUrl: itemImageUrl,
+          quantity: Number(itemQty) || 1,
+          properties: {
+            weightKg: itemWeight ? Number(itemWeight) : undefined,
+            damageFormula: itemDmg || undefined,
+            armorBonus: itemArmor ? Number(itemArmor) : undefined,
+          },
+          isLightSource: itemIsLight,
+          lightConfig: itemIsLight
+            ? { brightMeters: 6, dimMeters: 9, durationSeconds: 3600, isLit: true }
+            : null,
+          containerType: itemContainerType,
+          containerCreatureId: itemContainerType === 'creature' ? itemCreatureId : null,
+          containerPinId: itemContainerType === 'map_pin' ? itemPinId : null,
+          visibilityScope: isGm ? itemVisibility : 'public',
         },
-        isLightSource: itemIsLight,
-        lightConfig: itemIsLight
-          ? { brightMeters: 6, dimMeters: 9, durationSeconds: 3600, isLit: true }
-          : null,
-        containerType: itemContainerType,
-        containerCreatureId: itemContainerType === 'creature' ? itemCreatureId : null,
-        containerPinId: itemContainerType === 'map_pin' ? itemPinId : null,
-        visibilityScope: isGm ? itemVisibility : 'public',
-      },
-    });
-    setNewItemOpen(false);
-    await loadAll();
+      });
+      setNewItemOpen(false);
+      await loadAll();
+    } catch (err) {
+      setItemError(err instanceof Error ? err.message : 'Erro ao criar item.');
+    }
   }
 
   function openTransferModal(item: ItemRecord) {
@@ -1023,7 +1040,7 @@ export function AdventureStage1Page() {
                 stage3={stage3}
                 currentUserId={user?.id ?? ''}
                 socket={socket}
-                onRefresh={refreshStage3Only}
+                onRefresh={loadAll}
                 onOpenCreatureSheet={(cid) => {
                   setSelectedCreatureId(cid);
                   setMobileMode('sheet');
@@ -1221,7 +1238,7 @@ export function AdventureStage1Page() {
               stage3={stage3}
               currentUserId={user?.id ?? ''}
               socket={socket}
-              onRefresh={refreshStage3Only}
+              onRefresh={loadAll}
               onOpenCreatureSheet={(cid) => {
                 setSelectedCreatureId(cid);
                 setCenterMode('sheets');
@@ -1544,7 +1561,19 @@ export function AdventureStage1Page() {
                   <span className="font-semibold">Onde Guardar o Item</span>
                   <select
                     value={itemContainerType}
-                    onChange={(e) => setItemContainerType(e.target.value as ItemContainerType)}
+                    onChange={(e) => {
+                      const nextType = e.target.value as ItemContainerType;
+                      setItemContainerType(nextType);
+                      if (nextType === 'map_pin' && !itemPinId && workspace.lootContainers[0]) {
+                        setItemPinId(workspace.lootContainers[0].id);
+                      }
+                      if (nextType === 'creature' && !itemCreatureId && workspace.creatures[0]) {
+                        const firstEligible = workspace.creatures.find(
+                          (c) => c.kind !== 'monster_template'
+                        );
+                        if (firstEligible) setItemCreatureId(firstEligible.id);
+                      }
+                    }}
                     className="px-3 py-2 rounded-xl border font-semibold"
                     style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
                   >
@@ -1560,22 +1589,45 @@ export function AdventureStage1Page() {
               )}
 
               {itemContainerType === 'map_pin' && isGm ? (
-                <label className="flex flex-col gap-1">
-                  <span className="font-semibold">Escolher Baú / Contêiner</span>
-                  <select
-                    required
-                    value={itemPinId}
-                    onChange={(e) => setItemPinId(e.target.value)}
-                    className="px-3 py-2 rounded-xl border font-semibold"
-                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
-                  >
-                    {workspace.lootContainers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title} ({p.visibilityScope === 'gm_only' ? 'Oculto GM' : 'Público'})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                workspace.lootContainers.length === 0 ? (
+                  <div className="flex flex-col justify-between gap-1">
+                    <span className="font-semibold" style={{ color: 'var(--status-warn)' }}>
+                      Nenhum baú criado ainda
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewItemOpen(false);
+                        setNewPinOpen(true);
+                      }}
+                      className="px-3 py-2 rounded-xl border font-bold cursor-pointer"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--accent-amber)',
+                        color: 'var(--accent-amber)',
+                      }}
+                    >
+                      + Criar Primeiro Baú Agora
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex flex-col gap-1">
+                    <span className="font-semibold">Escolher Baú / Contêiner</span>
+                    <select
+                      required
+                      value={itemPinId}
+                      onChange={(e) => setItemPinId(e.target.value)}
+                      className="px-3 py-2 rounded-xl border font-semibold"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
+                    >
+                      {workspace.lootContainers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title} ({p.visibilityScope === 'gm_only' ? 'Oculto GM' : 'Público'})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
               ) : (
                 <label className="flex flex-col gap-1">
                   <span className="font-semibold">Escolher Ficha / Inventário</span>
@@ -1710,9 +1762,16 @@ export function AdventureStage1Page() {
             </label>
           </div>
 
+          {itemError && (
+            <div role="alert" className="font-semibold" style={{ color: 'var(--status-err)' }}>
+              {itemError}
+            </div>
+          )}
+
           <button
             type="submit"
-            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer"
+            disabled={itemContainerType === 'map_pin' && workspace.lootContainers.length === 0}
+            className="py-2.5 px-4 rounded-xl font-bold cursor-pointer disabled:opacity-45"
             style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
           >
             Salvar Item
@@ -1747,11 +1806,13 @@ export function AdventureStage1Page() {
               className="px-3 py-2.5 rounded-xl border"
               style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
             >
-              {workspace.creatures.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
+              {workspace.creatures
+                .filter((c) => c.kind !== 'monster_template')
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
             </select>
           )}
 

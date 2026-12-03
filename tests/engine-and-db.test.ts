@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import { resolveHybridRoll } from '../src/shared/engine/dice.ts';
 import { evaluateFormula, extractDependencies, parseFormula } from '../src/shared/engine/formula.ts';
 import { createHotBackupZip } from '../src/server/backup.ts';
 import { initDatabase } from '../src/server/db.ts';
+import { detectRawImageMeta, mimeTypeFromFileName } from '../src/server/lib/sharp-loader.ts';
 
 const tempDirs: string[] = [];
 
@@ -124,5 +126,49 @@ describe('SQLite WAL Database & Hot Backup', () => {
     expect(backupInfo.sizeBytes).toBeGreaterThan(100);
 
     db.close();
+  });
+});
+
+describe('Cross-Machine Compatibility & Resilient Build Fallbacks', () => {
+  it('parses raw PNG/GIF headers without native binaries and runs generate-icons cleanly even without node_modules', () => {
+    // 1. Validate pure-Node PNG header parser (320x240)
+    const pngBuf = Buffer.alloc(32);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+    pngBuf.writeUInt32BE(320, 16);
+    pngBuf.writeUInt32BE(240, 20);
+    const pngMeta = detectRawImageMeta(pngBuf);
+    expect(pngMeta).toEqual({ ext: 'png', mime: 'image/png', width: 320, height: 240 });
+    expect(mimeTypeFromFileName('map-123.png')).toBe('image/png');
+    expect(mimeTypeFromFileName('avatar-123.webp')).toBe('image/webp');
+
+    // 2. Simulate an isolated clone directory without node_modules (like E:\RPG-Desk-main before sharp is available)
+    const fakeClone = fs.mkdtempSync(path.join(os.tmpdir(), 'rpgdesk-clone-no-sharp-'));
+    tempDirs.push(fakeClone);
+    fs.mkdirSync(path.join(fakeClone, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(fakeClone, 'assets', 'icons'), { recursive: true });
+    fs.mkdirSync(path.join(fakeClone, 'src', 'client', 'public'), { recursive: true });
+
+    fs.copyFileSync(
+      path.resolve('scripts/generate-icons.mjs'),
+      path.join(fakeClone, 'scripts', 'generate-icons.mjs')
+    );
+    for (const rel of [
+      'assets/icons/app.ico',
+      'assets/icons/tray-running.ico',
+      'assets/icons/tray-stopped.ico',
+      'assets/icons/tray-error.ico',
+      'src/client/public/favicon.svg',
+      'src/client/public/pwa-192.png',
+      'src/client/public/pwa-512.png',
+    ]) {
+      fs.copyFileSync(path.resolve(rel), path.join(fakeClone, rel));
+    }
+
+    const out = execFileSync(
+      process.execPath,
+      [path.join(fakeClone, 'scripts', 'generate-icons.mjs')],
+      { cwd: fakeClone, encoding: 'utf8' }
+    );
+    expect(out).toContain('usando icones pre-gerados');
   });
 });

@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import sharp from 'sharp';
 import type { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
 import type {
@@ -19,10 +18,12 @@ import {
   requireAuth,
 } from '../auth.js';
 import type { RpgDeskDatabase } from '../db.js';
+import {
+  detectRawImageMeta,
+  loadSharp,
+  mimeTypeFromFileName,
+} from '../lib/sharp-loader.js';
 import { syncEntityGrants } from './adventures.js';
-
-// Enable libvips C++ multi-core concurrency on high-core CPUs
-sharp.concurrency(0);
 
 function describeContainer(
   db: RpgDeskDatabase,
@@ -106,34 +107,50 @@ export function registerInventoryAndMediaRoutes(
     let optimizedBuffer: Buffer;
     let outWidth = 0;
     let outHeight = 0;
-    try {
-      const baseBuffer =
-        extraRotate !== 0 ? await sharp(rawBuffer).rotate().toBuffer() : rawBuffer;
-      const pipeline =
-        extraRotate !== 0 ? sharp(baseBuffer).rotate(extraRotate) : sharp(baseBuffer).rotate();
+    let outExt = 'webp';
 
-      const result = await pipeline
-        .resize({
-          width: maxDim,
-          height: maxDim,
-          fit: 'inside',
-          withoutEnlargement: true,
-        })
-        .webp({ quality, effort: 4 })
-        .toBuffer({ resolveWithObject: true });
-      optimizedBuffer = result.data;
-      outWidth = result.info.width;
-      outHeight = result.info.height;
-    } catch {
-      return reply
-        .code(400)
-        .send({ error: 'Formato de imagem inválido. Use PNG, JPG, WebP ou AVIF.' });
+    const sharpFn = await loadSharp();
+    if (sharpFn) {
+      try {
+        const baseBuffer =
+          extraRotate !== 0 ? await sharpFn(rawBuffer).rotate().toBuffer() : rawBuffer;
+        const pipeline =
+          extraRotate !== 0 ? sharpFn(baseBuffer).rotate(extraRotate) : sharpFn(baseBuffer).rotate();
+
+        const result = await pipeline
+          .resize({
+            width: maxDim,
+            height: maxDim,
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .webp({ quality, effort: 4 })
+          .toBuffer({ resolveWithObject: true });
+        optimizedBuffer = result.data;
+        outWidth = result.info.width;
+        outHeight = result.info.height;
+      } catch {
+        return reply
+          .code(400)
+          .send({ error: 'Formato de imagem inválido. Use PNG, JPG, WebP ou AVIF.' });
+      }
+    } else {
+      const detected = detectRawImageMeta(rawBuffer);
+      if (!detected) {
+        return reply
+          .code(400)
+          .send({ error: 'Formato de imagem inválido. Use PNG, JPG, WebP ou AVIF.' });
+      }
+      optimizedBuffer = rawBuffer;
+      outWidth = detected.width;
+      outHeight = detected.height;
+      outExt = detected.ext;
     }
 
     const targetDir = path.join(db.mediaDir, campaignId);
     fs.mkdirSync(targetDir, { recursive: true });
 
-    const fileName = `${preset}-${crypto.randomUUID()}.webp`;
+    const fileName = `${preset}-${crypto.randomUUID()}.${outExt}`;
     const filePath = path.join(targetDir, fileName);
     await fs.promises.writeFile(filePath, optimizedBuffer);
 
@@ -172,7 +189,7 @@ export function registerInventoryAndMediaRoutes(
       return reply.code(404).send({ error: 'Imagem não encontrada.' });
     }
 
-    reply.header('Content-Type', 'image/webp');
+    reply.header('Content-Type', mimeTypeFromFileName(fileName));
     reply.header('Cache-Control', 'private, max-age=86400');
     return reply.send(fs.createReadStream(filePath));
   });
