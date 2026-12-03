@@ -287,6 +287,35 @@ export function registerInventoryAndMediaRoutes(
     return { ok: true };
   });
 
+  app.delete('/api/containers/:pinId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const pinId = String((req.params as { pinId: string }).pinId);
+    const pin = db.sqlite
+      .prepare('SELECT * FROM map_pins WHERE id = ?')
+      .get(pinId) as Record<string, unknown> | undefined;
+    if (!pin) return reply.code(404).send({ error: 'Baú/contêiner não encontrado.' });
+
+    const adv = getAdventureContext(String(pin.adventure_id));
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    if (!isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre remove baús e contêineres.' });
+    }
+
+    db.runTransaction(() => {
+      db.sqlite.prepare('DELETE FROM items WHERE container_pin_id = ?').run(pinId);
+      db.sqlite.prepare('UPDATE vehicles SET cargo_pin_id = NULL WHERE cargo_pin_id = ?').run(pinId);
+      db.sqlite
+        .prepare("DELETE FROM entity_visibility_grants WHERE entity_type = 'map_pin' AND entity_id = ?")
+        .run(pinId);
+      db.sqlite.prepare('DELETE FROM map_pins WHERE id = ?').run(pinId);
+    });
+
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
   // ==========================================================================
   // 3. Container Inventory CRUD, Atomic Transfers & History
   // ==========================================================================
@@ -572,6 +601,53 @@ export function registerInventoryAndMediaRoutes(
           user.id
         );
       }
+    });
+
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
+  // Direct Item Deletion (No Transfer Needed!)
+  app.delete('/api/items/:itemId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const itemId = String((req.params as { itemId: string }).itemId);
+    const item = db.sqlite
+      .prepare('SELECT * FROM items WHERE id = ?')
+      .get(itemId) as Record<string, unknown> | undefined;
+    if (!item) return reply.code(404).send({ error: 'Item não encontrado.' });
+
+    const adv = getAdventureContext(String(item.adventure_id));
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+
+    let canDelete = isGm || String(item.created_by ?? '') === user.id;
+    if (!canDelete && item.container_type === 'creature' && item.container_creature_id) {
+      const holder = db.sqlite
+        .prepare('SELECT owner_user_id, controller_user_id FROM creatures WHERE id = ?')
+        .get(String(item.container_creature_id)) as
+        | { owner_user_id: string | null; controller_user_id: string | null }
+        | undefined;
+      canDelete =
+        holder?.owner_user_id === user.id || holder?.controller_user_id === user.id;
+    }
+
+    if (!canDelete) {
+      return reply.code(403).send({ error: 'Sem permissão para excluir este item.' });
+    }
+
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare("DELETE FROM active_effects WHERE target_type = 'item' AND target_id = ?")
+        .run(itemId);
+      db.sqlite
+        .prepare('DELETE FROM map_light_sources WHERE attached_item_id = ?')
+        .run(itemId);
+      db.sqlite
+        .prepare("DELETE FROM entity_visibility_grants WHERE entity_type = 'item' AND entity_id = ?")
+        .run(itemId);
+      db.sqlite.prepare('DELETE FROM items WHERE id = ?').run(itemId);
     });
 
     emitAdventureSync(adv.id);

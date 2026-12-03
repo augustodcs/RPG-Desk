@@ -210,30 +210,120 @@ export function registerSessionMuralInteractionsDiceRoutes(
     }
 
     const schema = z.object({
+      title: z.string().trim().min(1).max(120).optional(),
       chronicleSummary: z.string().trim().max(10000).optional(),
       endSession: z.boolean().optional(),
+      status: z.enum(['planned', 'live', 'ended']).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
 
     const currentTick = Number(adv.current_tick ?? 0);
-    db.sqlite
-      .prepare(
-        `UPDATE sessions
-         SET chronicle_summary = ?,
-             status = ?,
-             in_game_end_tick = CASE WHEN ? = 1 THEN ? ELSE in_game_end_tick END,
-             ended_at = CASE WHEN ? = 1 THEN datetime('now') ELSE ended_at END
-         WHERE id = ?`
-      )
-      .run(
-        parsed.data.chronicleSummary ?? String(sess.chronicle_summary ?? ''),
-        parsed.data.endSession ? 'ended' : String(sess.status),
-        parsed.data.endSession ? 1 : 0,
-        currentTick,
-        parsed.data.endSession ? 1 : 0,
-        sessionId
-      );
+    const shouldEnd = Boolean(parsed.data.endSession || parsed.data.status === 'ended');
+    const nextTitle = parsed.data.title ?? String(sess.title);
+    const nextSummary =
+      parsed.data.chronicleSummary !== undefined
+        ? parsed.data.chronicleSummary
+        : String(sess.chronicle_summary ?? '');
+    const sessionNumber = Number(sess.session_number ?? 1);
+
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare(
+          `UPDATE sessions
+           SET title = ?,
+               chronicle_summary = ?,
+               status = ?,
+               in_game_end_tick = CASE WHEN ? = 1 THEN ? ELSE in_game_end_tick END,
+               ended_at = CASE WHEN ? = 1 THEN datetime('now') ELSE ended_at END
+           WHERE id = ?`
+        )
+        .run(
+          nextTitle,
+          nextSummary,
+          shouldEnd ? 'ended' : (parsed.data.status ?? String(sess.status)),
+          shouldEnd ? 1 : 0,
+          currentTick,
+          shouldEnd ? 1 : 0,
+          sessionId
+        );
+
+      // Persist / Sync the published Session Summary directly into the Chronicle (`session_logs` narrative)!
+      if (parsed.data.chronicleSummary !== undefined) {
+        const existingSummaryLog = db.sqlite
+          .prepare(
+            `SELECT id FROM session_logs
+             WHERE session_id = ? AND channel = 'narrative'
+               AND payload LIKE '%"kind":"session_summary"%'
+             LIMIT 1`
+          )
+          .get(sessionId) as { id: string } | undefined;
+
+        const summaryPayload = JSON.stringify({
+          kind: 'session_summary',
+          sessionNumber,
+          sessionTitle: nextTitle,
+        });
+
+        if (nextSummary.length > 0) {
+          if (existingSummaryLog) {
+            db.sqlite
+              .prepare(
+                'UPDATE session_logs SET content = ?, payload = ?, in_game_tick = ? WHERE id = ?'
+              )
+              .run(nextSummary, summaryPayload, currentTick, existingSummaryLog.id);
+          } else {
+            db.sqlite
+              .prepare(
+                `INSERT INTO session_logs (
+                  id, adventure_id, session_id, channel, author_user_id,
+                  content, payload, in_game_tick, visibility_scope
+                ) VALUES (?, ?, ?, 'narrative', ?, ?, ?, ?, 'public')`
+              )
+              .run(
+                crypto.randomUUID(),
+                adv.id,
+                sessionId,
+                user.id,
+                nextSummary,
+                summaryPayload,
+                currentTick
+              );
+          }
+        } else if (existingSummaryLog) {
+          db.sqlite.prepare('DELETE FROM session_logs WHERE id = ?').run(existingSummaryLog.id);
+        }
+      }
+    });
+
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/sessions/:sessionId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const sessionId = String((req.params as { sessionId: string }).sessionId);
+    const sess = db.sqlite
+      .prepare('SELECT adventure_id FROM sessions WHERE id = ?')
+      .get(sessionId) as { adventure_id: string } | undefined;
+    if (!sess) return reply.code(404).send({ error: 'Sessão não encontrada.' });
+
+    const adv = getAdventureRow(sess.adventure_id);
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre exclui sessões.' });
+    }
+
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare(
+          `DELETE FROM session_logs WHERE session_id = ? AND payload LIKE '%"kind":"session_summary"%'`
+        )
+        .run(sessionId);
+      db.sqlite.prepare('UPDATE session_logs SET session_id = NULL WHERE session_id = ?').run(sessionId);
+      db.sqlite.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    });
 
     emitAdventureSync(adv.id);
     return { ok: true };
@@ -1052,6 +1142,76 @@ export function registerSessionMuralInteractionsDiceRoutes(
 
     emitAdventureSync(adventureId);
     return { id: logId, result: resolved };
+  });
+
+  app.delete('/api/logs/:logId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const logId = String((req.params as { logId: string }).logId);
+    const row = db.sqlite
+      .prepare('SELECT adventure_id, author_user_id FROM session_logs WHERE id = ?')
+      .get(logId) as { adventure_id: string; author_user_id: string } | undefined;
+    if (!row) return reply.code(404).send({ error: 'Registro não encontrado.' });
+
+    const adv = getAdventureRow(row.adventure_id);
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    if (!isGm && row.author_user_id !== user.id) {
+      return reply.code(403).send({ error: 'Sem permissão para excluir este momento.' });
+    }
+
+    db.sqlite.prepare('DELETE FROM session_logs WHERE id = ?').run(logId);
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/interactions/:interactionId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const interactionId = String((req.params as { interactionId: string }).interactionId);
+    const inter = db.sqlite
+      .prepare('SELECT adventure_id FROM interactions WHERE id = ?')
+      .get(interactionId) as { adventure_id: string } | undefined;
+    if (!inter) return reply.code(404).send({ error: 'Interação não encontrada.' });
+
+    const adv = getAdventureRow(inter.adventure_id);
+    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
+      return reply.code(403).send({ error: 'Apenas o Mestre exclui interações.' });
+    }
+
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare("DELETE FROM entity_visibility_grants WHERE entity_type = 'interaction' AND entity_id = ?")
+        .run(interactionId);
+      db.sqlite.prepare('DELETE FROM interactions WHERE id = ?').run(interactionId);
+    });
+
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/actions/:actionId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const actionId = String((req.params as { actionId: string }).actionId);
+    const act = db.sqlite
+      .prepare('SELECT adventure_id, created_by FROM custom_actions WHERE id = ?')
+      .get(actionId) as { adventure_id: string; created_by: string } | undefined;
+    if (!act) return reply.code(404).send({ error: 'Ação não encontrada.' });
+
+    const adv = getAdventureRow(act.adventure_id);
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    if (!isGm && act.created_by !== user.id) {
+      return reply.code(403).send({ error: 'Sem permissão para excluir esta ação.' });
+    }
+
+    db.sqlite.prepare('DELETE FROM custom_actions WHERE id = ?').run(actionId);
+    emitAdventureSync(adv.id);
+    return { ok: true };
   });
 
   // Unused helper reference check

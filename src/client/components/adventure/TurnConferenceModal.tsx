@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock } from 'lucide-react';
-import { CLOCK_SCALE_LABELS, formatInGameTick } from '@shared/engine/memory.ts';
+import {
+  CLOCK_SCALE_LABELS,
+  formatClockStepDuration,
+  formatInGameTick,
+} from '@shared/engine/memory.ts';
 import type { ClockAdvancePreviewPayload } from '@shared/etapa2-types.ts';
 import { apiFetch } from '../../lib/api.ts';
 import { LightDismissDialog } from '../LightDismissDialog.tsx';
@@ -21,6 +25,9 @@ export function TurnConferenceModal({
   onConfirmed,
 }: TurnConferenceModalProps) {
   const [steps, setSteps] = useState(initialSteps);
+  const [useCustomStepDuration, setUseCustomStepDuration] = useState(false);
+  const [customAmount, setCustomAmount] = useState(5);
+  const [customUnit, setCustomUnit] = useState<'s' | 'm' | 'h' | 'd'>('m');
   const [preview, setPreview] = useState<ClockAdvancePreviewPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -31,8 +38,13 @@ export function TurnConferenceModal({
     Record<string, { outcomeText: string; revealAndUnlock: boolean }>
   >({});
 
+  function computeCustomSeconds(amt: number, unit: 's' | 'm' | 'h' | 'd'): number {
+    const mult = unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1;
+    return Math.max(1, Math.min(31536000, Math.round(amt * mult)));
+  }
+
   const loadPreview = useCallback(
-    async (targetSteps: number) => {
+    async (targetSteps: number, overrideSecs?: number) => {
       if (!open) return;
       setLoading(true);
       try {
@@ -40,7 +52,10 @@ export function TurnConferenceModal({
           `/api/adventures/${adventureId}/clock/preview`,
           {
             method: 'POST',
-            json: { steps: targetSteps },
+            json: {
+              steps: targetSteps,
+              secondsPerStepOverride: overrideSecs,
+            },
           }
         );
         setPreview(data);
@@ -63,8 +78,9 @@ export function TurnConferenceModal({
   useEffect(() => {
     if (open) {
       setSteps(initialSteps);
+      setUseCustomStepDuration(false);
       setGmNarrativeNote('');
-      void loadPreview(initialSteps);
+      void loadPreview(initialSteps, undefined);
     }
   }, [open, initialSteps, loadPreview]);
 
@@ -77,11 +93,15 @@ export function TurnConferenceModal({
         outcomeText: cfg.outcomeText,
         revealAndUnlock: cfg.revealAndUnlock,
       }));
+      const overrideSecs = useCustomStepDuration
+        ? computeCustomSeconds(customAmount, customUnit)
+        : undefined;
 
       await apiFetch(`/api/adventures/${adventureId}/clock/confirm`, {
         method: 'POST',
         json: {
           steps: preview.stepsAdvanced,
+          secondsPerStepOverride: overrideSecs,
           gmNarrativeNote: gmNarrativeNote.trim() || undefined,
           lockResolutions,
         },
@@ -101,58 +121,126 @@ export function TurnConferenceModal({
       title="Conferência de Virada de Turno"
       subtitle={
         preview
-          ? `${CLOCK_SCALE_LABELS[preview.clockScale]}: ${formatInGameTick(preview.fromTick)} → ${formatInGameTick(preview.toTick)}`
+          ? `${preview.clockScale === 'custom' ? `Tempo Customizado (${formatClockStepDuration(preview.secondsPerStep)}/turno)` : CLOCK_SCALE_LABELS[preview.clockScale]}: ${formatInGameTick(preview.fromTick)} → ${formatInGameTick(preview.toTick)}`
           : 'Simulando efeitos, bloqueios e decaimento de lembranças...'
       }
     >
       <div className="flex flex-col gap-4 text-xs">
-        {/* Step Count Selector */}
+        {/* Step Count & Custom Turn Duration Selector */}
         <div
-          className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3"
+          className="rounded-xl border p-3 flex flex-col gap-2.5"
           style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex items-center gap-2 font-semibold">
-            <Clock size={16} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
-            <span>Quantidade de turnos a avançar agora:</span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-semibold">
+              <Clock size={16} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
+              <span>Quantidade de turnos a avançar agora:</span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {[1, 2, 3, 6].map((presetStep) => (
+                <button
+                  key={presetStep}
+                  type="button"
+                  onClick={() => {
+                    setSteps(presetStep);
+                    const ov = useCustomStepDuration
+                      ? computeCustomSeconds(customAmount, customUnit)
+                      : undefined;
+                    void loadPreview(presetStep, ov);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border font-mono-tabular font-bold cursor-pointer"
+                  style={{
+                    background:
+                      steps === presetStep ? 'var(--accent-amber)' : 'var(--bg-surface)',
+                    borderColor:
+                      steps === presetStep ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                    color:
+                      steps === presetStep ? 'var(--accent-amber-fg)' : 'var(--fg-primary)',
+                  }}
+                >
+                  +{presetStep}
+                </button>
+              ))}
+
+              <input
+                type="number"
+                min={1}
+                max={500}
+                aria-label="Número customizado de turnos"
+                value={steps}
+                onChange={(e) => {
+                  const v = Math.max(1, Math.min(500, Number(e.target.value) || 1));
+                  setSteps(v);
+                  const ov = useCustomStepDuration
+                    ? computeCustomSeconds(customAmount, customUnit)
+                    : undefined;
+                  void loadPreview(v, ov);
+                }}
+                className="w-16 px-2 py-1 rounded-lg border text-center font-mono-tabular font-bold"
+                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-strong)' }}
+              />
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {[1, 2, 3, 6].map((presetStep) => (
-              <button
-                key={presetStep}
-                type="button"
-                onClick={() => {
-                  setSteps(presetStep);
-                  void loadPreview(presetStep);
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useCustomStepDuration}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setUseCustomStepDuration(next);
+                  const ov = next
+                    ? computeCustomSeconds(customAmount, customUnit)
+                    : undefined;
+                  void loadPreview(steps, ov);
                 }}
-                className="px-2.5 py-1 rounded-lg border font-mono-tabular font-bold cursor-pointer"
-                style={{
-                  background:
-                    steps === presetStep ? 'var(--accent-amber)' : 'var(--bg-surface)',
-                  borderColor:
-                    steps === presetStep ? 'var(--accent-amber)' : 'var(--border-subtle)',
-                  color:
-                    steps === presetStep ? 'var(--accent-amber-fg)' : 'var(--fg-primary)',
-                }}
-              >
-                +{presetStep}
-              </button>
-            ))}
+              />
+              <span>Personalizar tempo de cada turno neste avanço</span>
+            </label>
 
-            <input
-              type="number"
-              min={1}
-              max={500}
-              aria-label="Número customizado de turnos"
-              value={steps}
-              onChange={(e) => {
-                const v = Math.max(1, Math.min(500, Number(e.target.value) || 1));
-                setSteps(v);
-                void loadPreview(v);
-              }}
-              className="w-16 px-2 py-1 rounded-lg border text-center font-mono-tabular font-bold"
-              style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-strong)' }}
-            />
+            {useCustomStepDuration ? (
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={9999}
+                  value={customAmount}
+                  onChange={(e) => {
+                    const v = Math.max(1, Number(e.target.value) || 1);
+                    setCustomAmount(v);
+                    void loadPreview(steps, computeCustomSeconds(v, customUnit));
+                  }}
+                  className="w-16 px-2 py-1 rounded-lg border font-mono-tabular font-bold"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
+                />
+                <select
+                  value={customUnit}
+                  onChange={(e) => {
+                    const u = e.target.value as 's' | 'm' | 'h' | 'd';
+                    setCustomUnit(u);
+                    void loadPreview(steps, computeCustomSeconds(customAmount, u));
+                  }}
+                  className="px-2 py-1 rounded-lg border font-semibold"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
+                >
+                  <option value="s">segundos / turno</option>
+                  <option value="m">minutos / turno</option>
+                  <option value="h">horas / turno</option>
+                  <option value="d">dias / turno</option>
+                </select>
+              </div>
+            ) : (
+              preview && (
+                <span style={{ color: 'var(--fg-muted)' }}>
+                  Passo atual: <strong>{formatClockStepDuration(preview.secondsPerStep)}</strong> por turno
+                </span>
+              )
+            )}
           </div>
         </div>
 

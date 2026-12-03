@@ -9,6 +9,7 @@ import {
   Shield,
   ShieldAlert,
   Swords,
+  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -50,6 +51,11 @@ export function CampaignDetailPage() {
   const [roleTargetUserId, setRoleTargetUserId] = useState('');
   const [requestedRole, setRequestedRole] = useState<CampaignRole>('co_gm');
   const [roleReason, setRoleReason] = useState('');
+
+  const [confirmDeleteCampaignOpen, setConfirmDeleteCampaignOpen] = useState(false);
+  const [confirmDeleteAdv, setConfirmDeleteAdv] = useState<{ id: string; name: string } | null>(
+    null
+  );
 
   const loadCampaign = useCallback(async () => {
     if (!campaignId) return;
@@ -183,6 +189,32 @@ export function CampaignDetailPage() {
     }
   }
 
+  async function handleDeleteCampaign() {
+    if (!campaignId) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/campaigns/${campaignId}`, { method: 'DELETE' });
+      setConfirmDeleteCampaignOpen(false);
+      navigate('/');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao excluir campanha.');
+    }
+  }
+
+  async function handleDeleteAdventure() {
+    if (!confirmDeleteAdv) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/adventures/${confirmDeleteAdv.id}`, { method: 'DELETE' });
+      const removedName = confirmDeleteAdv.name;
+      setConfirmDeleteAdv(null);
+      setFeedback(`Aventura "${removedName}" excluída.`);
+      await loadCampaign();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao excluir aventura.');
+    }
+  }
+
   if (!detail) {
     return (
       <AppShell title="Carregando Campanha..." subtitle="Buscando membros e aventuras">
@@ -224,6 +256,22 @@ export function CampaignDetailPage() {
             >
               <Plus size={15} aria-hidden="true" />
               <span>Nova Aventura</span>
+            </button>
+          )}
+
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteCampaignOpen(true)}
+              className="px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--status-err)',
+              }}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Excluir Campanha</span>
             </button>
           )}
         </>
@@ -343,17 +391,35 @@ export function CampaignDetailPage() {
                     {adv.creaturesCount} fichas • {adv.itemsCount} itens registrados
                   </div>
 
-                  <Link
-                    to={`/adventures/${adv.id}`}
-                    className="mt-auto py-2.5 px-3.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 no-underline"
-                    style={{
-                      background: 'var(--accent-amber)',
-                      color: 'var(--accent-amber-fg)',
-                    }}
-                  >
-                    <span>Abrir Fichas, Bestiário &amp; Inventário</span>
-                    <ArrowRight size={14} aria-hidden="true" />
-                  </Link>
+                  <div className="mt-auto flex items-center gap-2">
+                    <Link
+                      to={`/adventures/${adv.id}`}
+                      className="flex-1 py-2.5 px-3.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 no-underline"
+                      style={{
+                        background: 'var(--accent-amber)',
+                        color: 'var(--accent-amber-fg)',
+                      }}
+                    >
+                      <span>Abrir Fichas, Bestiário &amp; Inventário</span>
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </Link>
+
+                    {(isGm || isOwner) && (
+                      <button
+                        type="button"
+                        aria-label={`Excluir aventura ${adv.name}`}
+                        onClick={() => setConfirmDeleteAdv({ id: adv.id, name: adv.name })}
+                        className="p-2.5 rounded-xl border cursor-pointer shrink-0"
+                        style={{
+                          background: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--status-err)',
+                        }}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -774,6 +840,76 @@ export function CampaignDetailPage() {
             Enviar Proposta
           </button>
         </form>
+      </LightDismissDialog>
+
+      {/* Modal 4: Confirm Delete Adventure */}
+      <LightDismissDialog
+        open={Boolean(confirmDeleteAdv)}
+        onClose={() => setConfirmDeleteAdv(null)}
+        size="sm"
+        title={`Excluir Aventura: ${confirmDeleteAdv?.name ?? ''}`}
+        subtitle="Remove permanentemente mapas, fichas, itens, baús, veículos e registros desta aventura."
+      >
+        <div className="flex flex-col gap-4 text-xs">
+          <p className="m-0" style={{ color: 'var(--fg-secondary)' }}>
+            Confirma a exclusão permanente da aventura{' '}
+            <strong>{confirmDeleteAdv?.name}</strong>? Esta ação não pode ser desfeita.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setConfirmDeleteAdv(null)}
+              className="px-4 py-2 rounded-xl border font-semibold cursor-pointer"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteAdventure()}
+              className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+              style={{ background: 'var(--status-err)', color: '#fff' }}
+            >
+              Excluir Aventura
+            </button>
+          </div>
+        </div>
+      </LightDismissDialog>
+
+      {/* Modal 5: Confirm Delete Campaign */}
+      <LightDismissDialog
+        open={confirmDeleteCampaignOpen}
+        onClose={() => setConfirmDeleteCampaignOpen(false)}
+        size="sm"
+        title={`Excluir Campanha: ${detail.name}`}
+        subtitle="Esta ação remove toda a campanha, membros, aventuras, mapas, fichas e itens."
+      >
+        <div className="flex flex-col gap-4 text-xs">
+          <p className="m-0" style={{ color: 'var(--fg-secondary)' }}>
+            Confirma a exclusão permanente da campanha <strong>{detail.name}</strong> e de todas
+            as suas aventuras?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setConfirmDeleteCampaignOpen(false)}
+              className="px-4 py-2 rounded-xl border font-semibold cursor-pointer"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteCampaign()}
+              className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+              style={{ background: 'var(--status-err)', color: '#fff' }}
+            >
+              Excluir Campanha
+            </button>
+          </div>
+        </div>
       </LightDismissDialog>
     </AppShell>
   );

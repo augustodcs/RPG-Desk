@@ -7,6 +7,7 @@ import {
   type AmbientLightLevel,
   type CellVisionCode,
   type MacroRevealShape,
+  type MapLightShape,
   type MapRoomPoint,
   type MapWallKind,
   type OccupationMode,
@@ -121,11 +122,38 @@ export interface MinimalWall {
   blocksMovement: boolean;
   isDoor: boolean;
   isOpen: boolean;
+  isLocked?: boolean;
+  lockDc?: number | null;
+  hpCurrent?: number;
+  hpMax?: number;
   movementPenaltyMeters?: number;
 }
 
 export function isOpenableWall(w: MinimalWall): boolean {
   return Boolean(w.isDoor) || w.wallKind === 'door' || w.wallKind === 'window';
+}
+
+export function defaultWallMaxHp(wallKind: MapWallKind): number {
+  switch (wallKind) {
+    case 'passable_wall':
+      return 25;
+    case 'door':
+      return 20;
+    case 'window':
+      return 10;
+    case 'wall':
+    default:
+      return 100;
+  }
+}
+
+export function isWallDestroyed(w: MinimalWall): boolean {
+  return (
+    typeof w.hpCurrent === 'number' &&
+    typeof w.hpMax === 'number' &&
+    w.hpMax > 0 &&
+    w.hpCurrent <= 0
+  );
 }
 
 export function defaultWallMovementPenaltyMeters(wallKind: MapWallKind): number {
@@ -135,6 +163,7 @@ export function defaultWallMovementPenaltyMeters(wallKind: MapWallKind): number 
 }
 
 export function getWallTraversalPenaltyMeters(w: MinimalWall): number {
+  if (isWallDestroyed(w)) return 0;
   // Blocking walls/closed doors/closed windows are impassable, handled separately
   if (w.blocksMovement && !(isOpenableWall(w) && w.isOpen)) {
     return Number.POSITIVE_INFINITY;
@@ -444,6 +473,7 @@ export function computeReachableCells(params: {
   const closedMoveWalls: MinimalWall[] = [];
   const traversablePenaltyWalls: Array<{ wall: MinimalWall; penalty: number }> = [];
   for (const w of walls) {
+    if (isWallDestroyed(w)) continue;
     if (w.blocksMovement && !(isOpenableWall(w) && w.isOpen)) {
       closedMoveWalls.push(w);
     } else {
@@ -738,6 +768,56 @@ export interface VisibilityLightInput {
   yCell: number;
   brightRadiusCells: number;
   dimRadiusCells: number;
+  shape?: MapLightShape;
+  directionDeg?: number;
+  coneAngleDeg?: number;
+  beamWidthCells?: number;
+}
+
+export function isCellHitByLightShape(
+  light: VisibilityLightInput,
+  targetXCell: number,
+  targetYCell: number
+): { hit: boolean; effectiveDistCells: number } {
+  const dx = targetXCell - light.xCell;
+  const dy = targetYCell - light.yCell;
+  const distCells = Math.hypot(dx, dy);
+  const maxR = Math.max(light.brightRadiusCells, light.dimRadiusCells);
+  if (distCells > maxR) return { hit: false, effectiveDistCells: distCells };
+
+  // Immediate origin cell around the lamp/headlight bulb always catches glow
+  if (distCells <= 0.55) {
+    return { hit: true, effectiveDistCells: distCells };
+  }
+
+  const shape: MapLightShape = light.shape ?? 'radial';
+  if (shape === 'cone' && (light.coneAngleDeg ?? 360) < 359) {
+    const dirRad = ((light.directionDeg ?? 0) * Math.PI) / 180;
+    const ux = Math.cos(dirRad);
+    const uy = Math.sin(dirRad);
+    const cosTheta = (dx * ux + dy * uy) / distCells;
+    const halfAngleRad =
+      (Math.max(6, Math.min(360, light.coneAngleDeg ?? 60)) * 0.5 * Math.PI) / 180;
+    if (cosTheta < Math.cos(halfAngleRad) - 1e-5) {
+      return { hit: false, effectiveDistCells: distCells };
+    }
+    return { hit: true, effectiveDistCells: distCells };
+  }
+
+  if (shape === 'beam') {
+    const dirRad = ((light.directionDeg ?? 0) * Math.PI) / 180;
+    const ux = Math.cos(dirRad);
+    const uy = Math.sin(dirRad);
+    const proj = dx * ux + dy * uy;
+    const perp = Math.abs(-dx * uy + dy * ux);
+    const halfW = Math.max(0.4, (light.beamWidthCells ?? 1.2) * 0.5 + 0.15);
+    if (proj < -0.25 || proj > maxR || perp > halfW) {
+      return { hit: false, effectiveDistCells: distCells };
+    }
+    return { hit: true, effectiveDistCells: Math.max(0, proj) };
+  }
+
+  return { hit: true, effectiveDistCells: distCells };
 }
 
 /**
@@ -854,7 +934,9 @@ export function computeVisibilityGrid(params: {
     }
   }
 
-  const opaqueWalls = walls.filter((w) => w.blocksLight && !(isOpenableWall(w) && w.isOpen));
+  const opaqueWalls = walls.filter(
+    (w) => !isWallDestroyed(w) && w.blocksLight && !(isOpenableWall(w) && w.isOpen)
+  );
 
   // 1. Compute scene illumination per cell
   const baseIllum: CellVisionCode =
@@ -879,8 +961,8 @@ export function computeVisibilityGrid(params: {
         const idx = cy * gridCols + cx;
         if (cellIllum[idx] === VISION_BRIGHT) continue;
 
-        const distCells = Math.hypot(cx + 0.5 - light.xCell, cy + 0.5 - light.yCell);
-        if (distCells > maxR) continue;
+        const shapeCheck = isCellHitByLightShape(light, cx + 0.5, cy + 0.5);
+        if (!shapeCheck.hit) continue;
 
         if (
           !hasUnobstructedLineOfSight(
@@ -897,9 +979,12 @@ export function computeVisibilityGrid(params: {
           continue;
         }
 
-        if (distCells <= light.brightRadiusCells) {
+        if (shapeCheck.effectiveDistCells <= light.brightRadiusCells) {
           cellIllum[idx] = VISION_BRIGHT;
-        } else if (distCells <= light.dimRadiusCells && cellIllum[idx]! < VISION_DIM) {
+        } else if (
+          shapeCheck.effectiveDistCells <= light.dimRadiusCells &&
+          cellIllum[idx]! < VISION_DIM
+        ) {
           cellIllum[idx] = VISION_DIM;
         }
       }

@@ -72,9 +72,11 @@ export function CreatureSheetPanel({
     isGm ||
     creature.ownerUserId === currentUserId ||
     creature.controllerUserId === currentUserId;
+  const canDeleteCreature = isGm || creature.ownerUserId === currentUserId;
 
   const [subTab, setSubTab] = useState<'sheet' | 'inventory' | 'memories' | 'links'>('sheet');
   const [liveTemplateMode, setLiveTemplateMode] = useState(false);
+  const [confirmDeleteSheetOpen, setConfirmDeleteSheetOpen] = useState(false);
 
   // GM Dual-Vision Toggle per memory card (stores memory IDs currently previewing player view)
   const [playerVisionMemIds, setPlayerVisionMemIds] = useState<Record<string, boolean>>({});
@@ -349,6 +351,29 @@ export function CreatureSheetPanel({
       json: { isArchived: true },
     });
     setSettingsOpen(false);
+    await onRefresh();
+  }
+
+  async function handleDeleteCreature() {
+    await apiFetch(`/api/creatures/${creature.id}`, {
+      method: 'DELETE',
+    });
+    setConfirmDeleteSheetOpen(false);
+    setSettingsOpen(false);
+    await onRefresh();
+  }
+
+  async function handleDeleteItemDirect(itemId: string) {
+    await apiFetch(`/api/items/${itemId}`, {
+      method: 'DELETE',
+    });
+    await onRefresh();
+  }
+
+  async function handleDeleteMemoryDirect(memId: string) {
+    await apiFetch(`/api/memories/${memId}`, {
+      method: 'DELETE',
+    });
     await onRefresh();
   }
 
@@ -815,6 +840,22 @@ export function CreatureSheetPanel({
             >
               <Edit3 size={14} aria-hidden="true" />
               <span>Sigilo &amp; Dados</span>
+            </button>
+          )}
+
+          {canDeleteCreature && (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteSheetOpen(true)}
+              className="px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--status-err)',
+              }}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Excluir Ficha</span>
             </button>
           )}
         </div>
@@ -1713,6 +1754,22 @@ export function CreatureSheetPanel({
                     >
                       <History size={13} aria-hidden="true" />
                     </button>
+
+                    {canEditCreature && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteItemDirect(item.id)}
+                        aria-label={`Excluir item ${item.name}`}
+                        className="p-1.5 rounded-lg border cursor-pointer"
+                        style={{
+                          background: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--status-err)',
+                        }}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1853,34 +1910,53 @@ export function CreatureSheetPanel({
                       {displayText}
                     </blockquote>
 
-                    {isGm && (
+                    {canEditCreature && (
                       <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleRechargeMemory(mem.id)}
-                          className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
-                          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-                        >
-                          <RefreshCw size={12} aria-hidden="true" />
-                          <span>Recarregar 100%</span>
-                        </button>
+                        {isGm && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleRechargeMemory(mem.id)}
+                              className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                            >
+                              <RefreshCw size={12} aria-hidden="true" />
+                              <span>Recarregar 100%</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditMemTarget(mem);
+                                setEditMemSummary(mem.degradedSummary ?? '');
+                                setEditMemOverride(
+                                  mem.manualFidelityOverride !== null &&
+                                    mem.manualFidelityOverride !== undefined
+                                    ? String(mem.manualFidelityOverride)
+                                    : ''
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                            >
+                              Ajustar Nitidez / Resumo
+                            </button>
+                          </>
+                        )}
 
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditMemTarget(mem);
-                            setEditMemSummary(mem.degradedSummary ?? '');
-                            setEditMemOverride(
-                              mem.manualFidelityOverride !== null &&
-                                mem.manualFidelityOverride !== undefined
-                                ? String(mem.manualFidelityOverride)
-                                : ''
-                            );
+                          onClick={() => void handleDeleteMemoryDirect(mem.id)}
+                          aria-label={`Excluir lembrança ${mem.title}`}
+                          className="px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ml-auto"
+                          style={{
+                            background: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--status-err)',
                           }}
-                          className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ml-auto"
-                          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                         >
-                          Ajustar Nitidez / Resumo
+                          <Trash2 size={12} aria-hidden="true" />
+                          <span>Excluir</span>
                         </button>
                       </div>
                     )}
@@ -2776,22 +2852,39 @@ export function CreatureSheetPanel({
             />
           </label>
 
-          <div className="flex items-center justify-between gap-2 pt-2">
-            {isGm && (
-              <button
-                type="button"
-                onClick={() => void handleArchiveCreature()}
-                className="px-3 py-2 rounded-xl border font-semibold flex items-center gap-1.5 cursor-pointer"
-                style={{
-                  background: 'transparent',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--status-err)',
-                }}
-              >
-                <Archive size={14} aria-hidden="true" />
-                <span>Arquivar</span>
-              </button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {isGm && (
+                <button
+                  type="button"
+                  onClick={() => void handleArchiveCreature()}
+                  className="px-3 py-2 rounded-xl border font-semibold flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    background: 'transparent',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--fg-secondary)',
+                  }}
+                >
+                  <Archive size={14} aria-hidden="true" />
+                  <span>Arquivar</span>
+                </button>
+              )}
+              {canDeleteCreature && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteSheetOpen(true)}
+                  className="px-3 py-2 rounded-xl border font-semibold flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    background: 'transparent',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--status-err)',
+                  }}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                  <span>Excluir Permanentemente</span>
+                </button>
+              )}
+            </div>
             <button
               type="submit"
               className="py-2.5 px-5 rounded-xl font-bold cursor-pointer ml-auto"
@@ -2801,6 +2894,42 @@ export function CreatureSheetPanel({
             </button>
           </div>
         </form>
+      </LightDismissDialog>
+
+      {/* Dialog: Confirm Permanent Creature Sheet Deletion */}
+      <LightDismissDialog
+        open={confirmDeleteSheetOpen}
+        onClose={() => setConfirmDeleteSheetOpen(false)}
+        size="sm"
+        title={`Excluir Ficha: ${creature.name}`}
+        subtitle="Esta ação é irreversível e remove a ficha, seus tokens no mapa, lembranças e itens carregados."
+      >
+        <div className="flex flex-col gap-4 text-xs">
+          <p className="m-0" style={{ color: 'var(--fg-secondary)' }}>
+            Deseja realmente excluir permanentemente a ficha de{' '}
+            <strong>{creature.name}</strong>? Se quiser apenas ocultá-la temporariamente, use a
+            opção de arquivar em <em>Sigilo &amp; Dados</em>.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setConfirmDeleteSheetOpen(false)}
+              className="px-4 py-2 rounded-xl border font-semibold cursor-pointer"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteCreature()}
+              className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+              style={{ background: 'var(--status-err)', color: '#fff' }}
+            >
+              Confirmar Exclusão
+            </button>
+          </div>
+        </div>
       </LightDismissDialog>
     </div>
   );

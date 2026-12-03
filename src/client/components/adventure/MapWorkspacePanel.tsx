@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Caravan,
   Compass,
+  Crosshair,
   DoorClosed,
   DoorOpen,
   Eraser,
@@ -39,7 +40,9 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Unlock,
   Wrench,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -48,9 +51,11 @@ import {
   carveOpeningInCollinearWalls,
   computeReachableCells,
   computeVisibilityGrid,
+  defaultWallMaxHp,
   defaultWallMovementPenaltyMeters,
   isMacroPointRevealed,
   isTokenCurrentlyVisible,
+  isWallDestroyed,
   sizeCategoryToFootprint,
   terrainLevelToMultiplier,
   type MinimalCellOverride,
@@ -64,6 +69,9 @@ import type { Stage2SupplementPayload } from '@shared/etapa2-types.ts';
 import {
   VISION_EXPLORED,
   type AmbientLightLevel,
+  type MapLightShape,
+  type MapLightSourceRecord,
+  type MapLightType,
   type MapPinType,
   type MapPinViewRecord,
   type MapRecord,
@@ -273,6 +281,134 @@ function distancePointToSegment(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+interface SceneLightPreset {
+  lightType: MapLightType;
+  badge: string;
+  label: string;
+  shape: MapLightShape;
+  brightRadiusCells: number;
+  dimRadiusCells: number;
+  coneAngleDeg: number;
+  beamWidthCells: number;
+  color: string;
+}
+
+const SCENE_LIGHT_PRESETS: SceneLightPreset[] = [
+  {
+    lightType: 'torch',
+    badge: '🔥 Tocha (360°)',
+    label: 'Tocha de Parede',
+    shape: 'radial',
+    brightRadiusCells: 4,
+    dimRadiusCells: 6,
+    coneAngleDeg: 360,
+    beamWidthCells: 1.2,
+    color: '#fbbf24',
+  },
+  {
+    lightType: 'oil_lamp',
+    badge: '🏮 Lamparina (360°)',
+    label: 'Lamparina a Óleo',
+    shape: 'radial',
+    brightRadiusCells: 3,
+    dimRadiusCells: 6,
+    coneAngleDeg: 360,
+    beamWidthCells: 1.2,
+    color: '#f59e0b',
+  },
+  {
+    lightType: 'candle',
+    badge: '🕯️ Vela (Curta)',
+    label: 'Vela / Candelabro',
+    shape: 'radial',
+    brightRadiusCells: 1.5,
+    dimRadiusCells: 3,
+    coneAngleDeg: 360,
+    beamWidthCells: 1.0,
+    color: '#fde68a',
+  },
+  {
+    lightType: 'lantern_bullseye',
+    badge: '🔦 Lanterna (Cone 60°)',
+    label: 'Lanterna Focada',
+    shape: 'cone',
+    brightRadiusCells: 8,
+    dimRadiusCells: 12,
+    coneAngleDeg: 60,
+    beamWidthCells: 1.2,
+    color: '#fef08a',
+  },
+  {
+    lightType: 'headlight',
+    badge: '🚗 Farol (Cone 45°)',
+    label: 'Farol de Veículo',
+    shape: 'cone',
+    brightRadiusCells: 10,
+    dimRadiusCells: 16,
+    coneAngleDeg: 45,
+    beamWidthCells: 1.5,
+    color: '#e0f2fe',
+  },
+  {
+    lightType: 'spotlight',
+    badge: '🎯 Holofote (Cone 28°)',
+    label: 'Holofote de Vigia',
+    shape: 'cone',
+    brightRadiusCells: 12,
+    dimRadiusCells: 18,
+    coneAngleDeg: 28,
+    beamWidthCells: 1.2,
+    color: '#f8fafc',
+  },
+  {
+    lightType: 'beam',
+    badge: '⚡ Feixe Reto',
+    label: 'Feixe Direcional',
+    shape: 'beam',
+    brightRadiusCells: 10,
+    dimRadiusCells: 14,
+    coneAngleDeg: 20,
+    beamWidthCells: 1.4,
+    color: '#38bdf8',
+  },
+];
+
+function buildLightConeSvgPath(
+  ox: number,
+  oy: number,
+  radiusPx: number,
+  directionDeg: number,
+  coneAngleDeg: number
+): string {
+  const halfRad = (Math.min(359, Math.max(4, coneAngleDeg)) * 0.5 * Math.PI) / 180;
+  const dirRad = (directionDeg * Math.PI) / 180;
+  const startRad = dirRad - halfRad;
+  const endRad = dirRad + halfRad;
+  const x1 = ox + Math.cos(startRad) * radiusPx;
+  const y1 = oy + Math.sin(startRad) * radiusPx;
+  const x2 = ox + Math.cos(endRad) * radiusPx;
+  const y2 = oy + Math.sin(endRad) * radiusPx;
+  const largeArc = coneAngleDeg > 180 ? 1 : 0;
+  return `M ${ox} ${oy} L ${x1} ${y1} A ${radiusPx} ${radiusPx} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+}
+
+function buildLightBeamSvgPolygon(
+  ox: number,
+  oy: number,
+  lengthPx: number,
+  widthPx: number,
+  directionDeg: number
+): string {
+  const dirRad = (directionDeg * Math.PI) / 180;
+  const dx = Math.cos(dirRad);
+  const dy = Math.sin(dirRad);
+  const nx = -dy * (widthPx * 0.5);
+  const ny = dx * (widthPx * 0.5);
+  const ex = ox + dx * lengthPx;
+  const ey = oy + dy * lengthPx;
+  return `${ox + nx},${oy + ny} ${ex + nx},${ey + ny} ${ex - nx},${ey - ny} ${ox - nx},${oy - ny}`;
+}
+
 function renderPinGlyph(pinType: MapPinType) {
   switch (pinType) {
     case 'portal':
@@ -350,9 +486,28 @@ export function MapWorkspacePanel({
   const calDragOffsetRef = useRef({ x: 0, y: 0 });
   const [calDragging, setCalDragging] = useState(false);
 
-  // Selected Token / Map Vehicle, Brush Stroke, Wall Drawing, Rooms, Macro Reveal
+  // Selected Token / Map Vehicle / Structure (Wall/Door/Window) / Light Source
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [selectedMapVehicleId, setSelectedMapVehicleId] = useState<string | null>(null);
+  const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
+  const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
+  const [deleteMapConfirmOpen, setDeleteMapConfirmOpen] = useState(false);
+
+  // Door/Window Lock & Wall HP Creation Defaults + Directional Light Builder State
+  const [newOpeningLocked, setNewOpeningLocked] = useState(false);
+  const [newOpeningLockDc, setNewOpeningLockDc] = useState<string>('15');
+  const [newWallCustomHpMax, setNewWallCustomHpMax] = useState<string>('');
+
+  const [lightPresetType, setLightPresetType] = useState<MapLightType>('torch');
+  const [lightLabelDraft, setLightLabelDraft] = useState('Tocha de Parede');
+  const [lightShapeDraft, setLightShapeDraft] = useState<MapLightShape>('radial');
+  const [lightBrightDraft, setLightBrightDraft] = useState<number>(4);
+  const [lightDimDraft, setLightDimDraft] = useState<number>(6);
+  const [lightConeAngleDraft, setLightConeAngleDraft] = useState<number>(60);
+  const [lightBeamWidthDraft, setLightBeamWidthDraft] = useState<number>(1.2);
+  const [lightColorDraft, setLightColorDraft] = useState<string>('#fbbf24');
+  const [lightFocusOrigin, setLightFocusOrigin] = useState<PixelAnchorPoint | null>(null);
+  const [aimingLightId, setAimingLightId] = useState<string | null>(null);
   const [draggingToken, setDraggingToken] = useState<{
     tokenId: string;
     previewX: number;
@@ -479,6 +634,10 @@ export function MapWorkspacePanel({
     setWallAnchor(null);
     setChainOriginAnchor(null);
     setHoverAnchor(null);
+    setLightFocusOrigin(null);
+    setAimingLightId(null);
+    setSelectedWallId(null);
+    setSelectedLightId(null);
     setUndoWallBatches([]);
     setMoveError(null);
     setPinnedOpenPinId(null);
@@ -494,6 +653,7 @@ export function MapWorkspacePanel({
       setWallAnchor(null);
       setChainOriginAnchor(null);
       setHoverAnchor(null);
+      setLightFocusOrigin(null);
       setPaintedCellsDraft([]);
     } else {
       setIsPingMode(false);
@@ -832,6 +992,16 @@ export function MapWorkspacePanel({
     [rawMapVehicles, selectedMapVehicleId]
   );
 
+  const selectedWall = useMemo(
+    () => mapWalls.find((w) => w.id === selectedWallId) ?? null,
+    [mapWalls, selectedWallId]
+  );
+
+  const selectedLight = useMemo(
+    () => mapLights.find((l) => l.id === selectedLightId) ?? null,
+    [mapLights, selectedLightId]
+  );
+
   // Compute 3-State Vision + Selected Token Movement Reachability
   useEffect(() => {
     if (!currentMap || currentMap.mapType !== 'tactical') {
@@ -864,6 +1034,10 @@ export function MapWorkspacePanel({
           yCell: l.yCell,
           brightRadiusCells: l.brightRadiusCells,
           dimRadiusCells: l.dimRadiusCells,
+          shape: l.shape,
+          directionDeg: l.directionDeg,
+          coneAngleDeg: l.coneAngleDeg,
+          beamWidthCells: l.beamWidthCells,
         });
       }
     }
@@ -1055,12 +1229,23 @@ export function MapWorkspacePanel({
     const pts: GpuLightPoint[] = [];
     for (const l of mapLights) {
       if (!l.isActive || l.xCell === null || l.yCell === null) continue;
+      const isSteady =
+        l.lightType === 'headlight' ||
+        l.lightType === 'lantern_bullseye' ||
+        l.lightType === 'spotlight' ||
+        l.lightType === 'beam' ||
+        l.shape === 'beam';
       pts.push({
         xPx: effectiveOffX + l.xCell * effectiveSizePx,
         yPx: effectiveOffY + l.yCell * effectiveSizePx,
         brightPx: l.brightRadiusCells * effectiveSizePx,
         dimPx: l.dimRadiusCells * effectiveSizePx,
         colorHex: l.color,
+        shape: l.shape,
+        directionDeg: l.directionDeg,
+        coneAngleDeg: l.coneAngleDeg,
+        beamWidthPx: Math.max(8, l.beamWidthCells * effectiveSizePx),
+        steadyBeam: isSteady,
       });
     }
     for (const t of rawMapTokens) {
@@ -1073,6 +1258,11 @@ export function MapWorkspacePanel({
         brightPx: (t.torchBrightMeters / mpc) * effectiveSizePx,
         dimPx: (t.torchDimMeters / mpc) * effectiveSizePx,
         colorHex: '#fbbf24',
+        shape: 'radial',
+        directionDeg: 0,
+        coneAngleDeg: 360,
+        beamWidthPx: effectiveSizePx,
+        steadyBeam: false,
       });
     }
     return pts;
@@ -1720,6 +1910,34 @@ export function MapWorkspacePanel({
 
     if (e.button !== 0) return;
 
+    // INTERACTIVE LIGHT BEAM AIMING ON MAP (`🎯 Apontar no Mapa`)
+    if (aimingLightId && currentMap.mapType === 'tactical') {
+      const targetLight = mapLights.find((l) => l.id === aimingLightId);
+      if (targetLight && targetLight.xCell !== null && targetLight.yCell !== null) {
+        const ox = effectiveOffX + targetLight.xCell * effectiveSizePx;
+        const oy = effectiveOffY + targetLight.yCell * effectiveSizePx;
+        const dx = pt.pxX - ox;
+        const dy = pt.pxY - oy;
+        const deg =
+          Math.hypot(dx, dy) > 1
+            ? Math.round(((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360)
+            : targetLight.directionDeg;
+        void apiFetch(`/api/lights/${aimingLightId}`, {
+          method: 'PATCH',
+          json: {
+            directionDeg: deg,
+            shape: targetLight.shape === 'radial' ? 'cone' : targetLight.shape,
+          },
+        }).then(() => {
+          setAimingLightId(null);
+          setSrStatusMessage(`Foco de luz direcionado para ${deg}°.`);
+          return onRefresh();
+        });
+        return;
+      }
+      setAimingLightId(null);
+    }
+
     // REAL-TIME MAP PING BEACON (Click in Ping Mode OR Shift+Click in Play Mode!)
     if (
       socket &&
@@ -1899,6 +2117,18 @@ export function MapWorkspacePanel({
           wallKind === 'passable_wall' || wallKind === 'window'
             ? wallMovePenaltyMeters
             : 0;
+        const parsedCustomHpMax =
+          newWallCustomHpMax.trim() !== '' && Number.isFinite(Number(newWallCustomHpMax))
+            ? Math.max(1, Math.round(Number(newWallCustomHpMax)))
+            : undefined;
+        const openingLocked =
+          (wallKind === 'door' || wallKind === 'window') && newOpeningLocked;
+        const openingDc =
+          (wallKind === 'door' || wallKind === 'window') &&
+          newOpeningLockDc.trim() !== '' &&
+          Number.isFinite(Number(newOpeningLockDc))
+            ? Math.max(1, Math.min(100, Math.round(Number(newOpeningLockDc))))
+            : null;
 
         if (!wallAnchor) {
           setWallAnchor(anchor);
@@ -1921,10 +2151,10 @@ export function MapWorkspacePanel({
                   method: 'POST',
                   json: {
                     segments: [
-                      { wallKind, x1, y1, x2, y2: y1, movementPenaltyMeters: customPenalty },
-                      { wallKind, x1: x2, y1, x2, y2, movementPenaltyMeters: customPenalty },
+                      { wallKind, x1, y1, x2, y2: y1, hpMax: parsedCustomHpMax, movementPenaltyMeters: customPenalty },
+                      { wallKind, x1: x2, y1, x2, y2, hpMax: parsedCustomHpMax, movementPenaltyMeters: customPenalty },
                       { wallKind, x1: x2, y1: y2, x2: x1, y2, movementPenaltyMeters: customPenalty },
-                      { wallKind, x1, y1: y2, x2: x1, y2: y1, movementPenaltyMeters: customPenalty },
+                      { wallKind, x1, y1: y2, x2: x1, y2: y1, hpMax: parsedCustomHpMax, movementPenaltyMeters: customPenalty },
                     ],
                   },
                 }
@@ -1977,11 +2207,15 @@ export function MapWorkspacePanel({
                 blocksMovement: wallKind !== 'passable_wall',
                 isDoor: wallKind === 'door',
                 isOpen: false,
+                isLocked: openingLocked,
+                lockDc: openingLocked ? openingDc : null,
+                hpMax: parsedCustomHpMax,
                 movementPenaltyMeters: customPenalty,
               },
             }).then((res) => {
               if (res?.id) {
                 setUndoWallBatches((prev) => [...prev.slice(-24), [res.id]]);
+                setSelectedWallId(res.id);
               }
               return onRefresh();
             });
@@ -2005,17 +2239,73 @@ export function MapWorkspacePanel({
       if (currentMap.mapType === 'tactical' && gmTool === 'add_light') {
         const anchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
         if (!anchor) return;
-        void apiFetch(`/api/maps/${currentMap.id}/lights`, {
+        const safeBright = Math.max(0.5, lightBrightDraft);
+        const safeDim = Math.max(safeBright, lightDimDraft);
+
+        if (lightShapeDraft === 'radial') {
+          void apiFetch<{ id: string }>(`/api/maps/${currentMap.id}/lights`, {
+            method: 'POST',
+            json: {
+              label: lightLabelDraft.trim() || 'Fonte de Luz',
+              lightType: lightPresetType,
+              shape: 'radial',
+              directionDeg: 0,
+              coneAngleDeg: 360,
+              beamWidthCells: lightBeamWidthDraft,
+              xCell: anchor.exactCellX,
+              yCell: anchor.exactCellY,
+              brightRadiusCells: safeBright,
+              dimRadiusCells: safeDim,
+              color: lightColorDraft,
+            },
+          }).then((res) => {
+            setSelectedTokenId(null);
+            setSelectedMapVehicleId(null);
+            setSelectedWallId(null);
+            setSelectedLightId(res.id);
+            return onRefresh();
+          });
+          return;
+        }
+
+        if (!lightFocusOrigin) {
+          setLightFocusOrigin(anchor);
+          setHoverAnchor(anchor);
+          setSrStatusMessage('Foco da luz definido. Clique para onde o feixe/cone deve apontar.');
+          return;
+        }
+
+        const dx = anchor.pxX - lightFocusOrigin.pxX;
+        const dy = anchor.pxY - lightFocusOrigin.pxY;
+        const deg =
+          Math.hypot(dx, dy) > 1
+            ? Math.round(((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360)
+            : 0;
+        const originToSave = lightFocusOrigin;
+        setLightFocusOrigin(null);
+
+        void apiFetch<{ id: string }>(`/api/maps/${currentMap.id}/lights`, {
           method: 'POST',
           json: {
-            label: 'Braseiro / Tocha de Parede',
-            xCell: anchor.exactCellX,
-            yCell: anchor.exactCellY,
-            brightRadiusCells: 4,
-            dimRadiusCells: 6,
-            color: '#fbbf24',
+            label: lightLabelDraft.trim() || 'Luz Direcional',
+            lightType: lightPresetType,
+            shape: lightShapeDraft,
+            directionDeg: deg,
+            coneAngleDeg: lightConeAngleDraft,
+            beamWidthCells: lightBeamWidthDraft,
+            xCell: originToSave.exactCellX,
+            yCell: originToSave.exactCellY,
+            brightRadiusCells: safeBright,
+            dimRadiusCells: safeDim,
+            color: lightColorDraft,
           },
-        }).then(() => onRefresh());
+        }).then((res) => {
+          setSelectedTokenId(null);
+          setSelectedMapVehicleId(null);
+          setSelectedWallId(null);
+          setSelectedLightId(res.id);
+          return onRefresh();
+        });
         return;
       }
 
@@ -2088,6 +2378,22 @@ export function MapWorkspacePanel({
           void commitVehicleMove(selectedMapVehicle, pt.cellX, pt.cellY, e.altKey);
           return;
         }
+      }
+    }
+
+    // GM (or Select tool in Edit Mode): Clicking directly on a Wall, Fence, Door or Window selects it to inspect HP / Lock / Break / Delete!
+    if (
+      isGm &&
+      currentMap.mapType === 'tactical' &&
+      (!isEditMode || gmTool === 'select')
+    ) {
+      const hitWallId = findWallsNearGridPoint(pt.rawCellX, pt.rawCellY)[0];
+      if (hitWallId) {
+        setSelectedTokenId(null);
+        setSelectedMapVehicleId(null);
+        setSelectedLightId(null);
+        setSelectedWallId(hitWallId);
+        return;
       }
     }
 
@@ -2174,13 +2480,14 @@ export function MapWorkspacePanel({
 
     // Live 1px-precise cursor anchor preview for walls, rooms, passable fences, doors, windows, pins, lights & macro fog!
     if (
-      isEditMode &&
       currentMap &&
-      (isSegmentDrawTool(gmTool) ||
-        gmTool === 'define_room' ||
-        gmTool === 'add_pin' ||
-        gmTool === 'add_light' ||
-        gmTool === 'macro_reveal')
+      (Boolean(aimingLightId) ||
+        (isEditMode &&
+          (isSegmentDrawTool(gmTool) ||
+            gmTool === 'define_room' ||
+            gmTool === 'add_pin' ||
+            gmTool === 'add_light' ||
+            gmTool === 'macro_reveal')))
     ) {
       const nextAnchor = resolvePixelAnchor(e.clientX, e.clientY, e.shiftKey, e.altKey);
       setHoverAnchor(nextAnchor);
@@ -2637,6 +2944,23 @@ export function MapWorkspacePanel({
               }}
             >
               Ativar p/ Mesa
+            </button>
+          )}
+
+          {isGm && currentMap && (
+            <button
+              type="button"
+              onClick={() => setDeleteMapConfirmOpen(true)}
+              className="px-2.5 py-1.5 rounded-xl border font-semibold flex items-center gap-1 cursor-pointer"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--status-err)',
+              }}
+              title="Excluir este mapa da aventura"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>Excluir Mapa</span>
             </button>
           )}
         </div>
@@ -3448,7 +3772,61 @@ export function MapWorkspacePanel({
                     </label>
                   )}
 
-                  {/* 6. Optional 1-step Room Naming when building a 4-wall room */}
+                  {/* 6. Lock Status & Structural HP Defaults for Doors / Windows / Walls */}
+                  {(gmTool === 'draw_door' || gmTool === 'draw_window') && (
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={newOpeningLocked}
+                        onClick={() => setNewOpeningLocked((v) => !v)}
+                        className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background: newOpeningLocked ? 'rgba(245,158,11,0.18)' : 'var(--bg-inset)',
+                          borderColor: newOpeningLocked ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                          color: newOpeningLocked ? 'var(--accent-amber)' : 'var(--fg-secondary)',
+                        }}
+                        title="Criar esta porta ou janela já trancada"
+                      >
+                        {newOpeningLocked ? (
+                          <Lock size={12} aria-hidden="true" />
+                        ) : (
+                          <Unlock size={12} aria-hidden="true" />
+                        )}
+                        <span>{newOpeningLocked ? 'Trancada' : 'Destrancada'}</span>
+                      </button>
+
+                      {newOpeningLocked && (
+                        <label className="flex items-center gap-1" title="Classe de Dificuldade opcional para destrancar">
+                          <span style={{ color: 'var(--fg-muted)' }}>CD:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={newOpeningLockDc}
+                            onChange={(e) => setNewOpeningLockDc(e.target.value)}
+                            className="w-14 px-2 py-1 rounded-lg border font-mono-tabular font-semibold"
+                            style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                          />
+                        </label>
+                      )}
+                    </>
+                  )}
+
+                  <label className="flex items-center gap-1" title="Pontos de Vida máximos da estrutura (vazio usa o padrão automático)">
+                    <span style={{ color: 'var(--fg-muted)' }}>PV Máx:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      placeholder={String(defaultWallMaxHp(toolToWallKind(gmTool)))}
+                      value={newWallCustomHpMax}
+                      onChange={(e) => setNewWallCustomHpMax(e.target.value)}
+                      className="w-16 px-2 py-1 rounded-lg border font-mono-tabular"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                    />
+                  </label>
+
+                  {/* 7. Optional 1-step Room Naming when building a 4-wall room */}
                   {(gmTool === 'draw_wall' || gmTool === 'draw_passable_wall') &&
                     edgeBuildMode === 'rect' && (
                       <label className="flex items-center gap-1">
@@ -3496,6 +3874,166 @@ export function MapWorkspacePanel({
                       Finalizar (Esc/Enter)
                     </button>
                   )}
+                </div>
+              </div>
+            )}
+
+            {currentMap.mapType === 'tactical' && gmTool === 'add_light' && (
+              <div
+                className="w-full rounded-xl border p-2.5 flex flex-col gap-2"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold" style={{ color: 'var(--fg-secondary)' }}>
+                    🔦 Iluminação de Cenário:
+                  </span>
+                  {SCENE_LIGHT_PRESETS.map((preset) => {
+                    const active = lightPresetType === preset.lightType;
+                    return (
+                      <button
+                        key={preset.lightType}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setLightPresetType(preset.lightType);
+                          setLightLabelDraft(preset.label);
+                          setLightShapeDraft(preset.shape);
+                          setLightBrightDraft(preset.brightRadiusCells);
+                          setLightDimDraft(preset.dimRadiusCells);
+                          setLightConeAngleDraft(preset.coneAngleDeg);
+                          setLightBeamWidthDraft(preset.beamWidthCells);
+                          setLightColorDraft(preset.color);
+                          setLightFocusOrigin(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                        style={{
+                          background: active ? 'var(--accent-amber)' : 'var(--bg-inset)',
+                          color: active ? 'var(--accent-amber-fg)' : 'var(--fg-primary)',
+                          borderColor: active ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                        }}
+                      >
+                        {preset.badge}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: 'var(--fg-muted)' }}>Nome:</span>
+                      <input
+                        value={lightLabelDraft}
+                        onChange={(e) => setLightLabelDraft(e.target.value)}
+                        className="w-36 px-2 py-1 rounded-lg border"
+                        style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: 'var(--fg-muted)' }}>Formato:</span>
+                      <select
+                        value={lightShapeDraft}
+                        onChange={(e) => {
+                          const s = e.target.value as MapLightShape;
+                          setLightShapeDraft(s);
+                          setLightFocusOrigin(null);
+                          if (s === 'cone' && lightConeAngleDraft >= 360) {
+                            setLightConeAngleDraft(60);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg border font-semibold"
+                        style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                      >
+                        <option value="radial">Radial 360° (Tocha / Lamparina)</option>
+                        <option value="cone">Cone Direcional (Farol / Lanterna)</option>
+                        <option value="beam">Feixe Reto (Corredor / Laser)</option>
+                      </select>
+                    </label>
+
+                    {lightShapeDraft === 'cone' && (
+                      <label className="flex items-center gap-1">
+                        <span style={{ color: 'var(--fg-muted)' }}>Abertura (°):</span>
+                        <input
+                          type="number"
+                          min={8}
+                          max={350}
+                          value={lightConeAngleDraft}
+                          onChange={(e) =>
+                            setLightConeAngleDraft(
+                              Math.max(8, Math.min(350, Number(e.target.value) || 60))
+                            )
+                          }
+                          className="w-16 px-2 py-1 rounded-lg border font-mono-tabular font-semibold"
+                          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                        />
+                      </label>
+                    )}
+
+                    {lightShapeDraft === 'beam' && (
+                      <label className="flex items-center gap-1">
+                        <span style={{ color: 'var(--fg-muted)' }}>Largura (cél.):</span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={10}
+                          step={0.2}
+                          value={lightBeamWidthDraft}
+                          onChange={(e) =>
+                            setLightBeamWidthDraft(
+                              Math.max(0.5, Math.min(10, Number(e.target.value) || 1.2))
+                            )
+                          }
+                          className="w-16 px-2 py-1 rounded-lg border font-mono-tabular font-semibold"
+                          style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                        />
+                      </label>
+                    )}
+
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: 'var(--fg-muted)' }}>Luz Plena/Penumbra (cél.):</span>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={40}
+                        step={0.5}
+                        value={lightBrightDraft}
+                        onChange={(e) => setLightBrightDraft(Number(e.target.value) || 4)}
+                        className="w-14 px-2 py-1 rounded-lg border font-mono-tabular"
+                        style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                      />
+                      <span>/</span>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={60}
+                        step={0.5}
+                        value={lightDimDraft}
+                        onChange={(e) => setLightDimDraft(Number(e.target.value) || 6)}
+                        className="w-14 px-2 py-1 rounded-lg border font-mono-tabular"
+                        style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: 'var(--fg-muted)' }}>Cor:</span>
+                      <input
+                        type="color"
+                        value={lightColorDraft}
+                        onChange={(e) => setLightColorDraft(e.target.value)}
+                        className="h-7 w-9 rounded border cursor-pointer"
+                        style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                      />
+                    </label>
+                  </div>
+
+                  <span className="font-semibold" style={{ color: 'var(--accent-amber)' }}>
+                    {lightShapeDraft === 'radial'
+                      ? 'Clique no mapa onde fica o foco da luz.'
+                      : !lightFocusOrigin
+                        ? '1º clique: onde fica o foco • 2º clique: para onde aponta!'
+                        : '🎯 Foco fixado! Clique agora para onde o feixe aponta.'}
+                  </span>
                 </div>
               </div>
             )}
@@ -3584,6 +4122,29 @@ export function MapWorkspacePanel({
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent-amber)' }}
           >
             Cancelar (Esc)
+          </button>
+        </div>
+      )}
+
+      {aimingLightId && currentMap?.mapType === 'tactical' && (
+        <div
+          className="px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 shrink-0"
+          style={{
+            background: 'var(--accent-amber-soft)',
+            borderColor: 'var(--accent-amber)',
+            color: 'var(--fg-primary)',
+          }}
+        >
+          <span>
+            🎯 <strong>Direcionando Foco de Luz:</strong> clique no ponto do mapa para onde o cone ou feixe de luz deve apontar.
+          </span>
+          <button
+            type="button"
+            onClick={() => setAimingLightId(null)}
+            className="px-2.5 py-1 rounded-lg border font-bold cursor-pointer"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent-amber)' }}
+          >
+            Cancelar
           </button>
         </div>
       )}
@@ -3899,7 +4460,7 @@ export function MapWorkspacePanel({
                       />
                     ))}
 
-                  {/* Thin Walls (Blocking & Passable Fences), Doors & Windows */}
+                  {/* Thin Walls (Blocking & Passable Fences), Doors & Windows + Destructible HP & Selection */}
                   {mapWalls.map((w: MapWallRecord) => {
                     const kind: MapWallKind =
                       w.wallKind ?? (w.isDoor ? 'door' : 'wall');
@@ -3907,6 +4468,8 @@ export function MapWorkspacePanel({
                     const y1Px = effectiveOffY + w.y1 * effectiveSizePx;
                     const x2Px = effectiveOffX + w.x2 * effectiveSizePx;
                     const y2Px = effectiveOffY + w.y2 * effectiveSizePx;
+                    const destroyed = isWallDestroyed(w);
+                    const isSelectedStructure = selectedWallId === w.id;
 
                     const isMarkedForErase =
                       isEditMode &&
@@ -3931,9 +4494,51 @@ export function MapWorkspacePanel({
                       );
                     }
 
+                    if (destroyed) {
+                      return (
+                        <g key={w.id} opacity={eraseOpacity}>
+                          {isSelectedStructure && (
+                            <line
+                              x1={x1Px}
+                              y1={y1Px}
+                              x2={x2Px}
+                              y2={y2Px}
+                              stroke="#fbbf24"
+                              strokeOpacity={0.55}
+                              strokeWidth={Math.max(9, 10 / Math.min(1, zoom))}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          <line
+                            x1={x1Px}
+                            y1={y1Px}
+                            x2={x2Px}
+                            y2={y2Px}
+                            stroke="#94a3b8"
+                            strokeOpacity={isEditMode ? 0.85 : 0.5}
+                            strokeWidth={Math.max(3, 3.6 / Math.min(1, zoom))}
+                            strokeDasharray="3 8"
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      );
+                    }
+
                     if (kind === 'window') {
                       return (
                         <g key={w.id} opacity={eraseOpacity}>
+                          {isSelectedStructure && (
+                            <line
+                              x1={x1Px}
+                              y1={y1Px}
+                              x2={x2Px}
+                              y2={y2Px}
+                              stroke="#fbbf24"
+                              strokeOpacity={0.65}
+                              strokeWidth={Math.max(9, 10 / Math.min(1, zoom))}
+                              strokeLinecap="round"
+                            />
+                          )}
                           <line
                             x1={x1Px}
                             y1={y1Px}
@@ -3948,7 +4553,7 @@ export function MapWorkspacePanel({
                             y1={y1Px}
                             x2={x2Px}
                             y2={y2Px}
-                            stroke={w.isOpen ? '#2dd4bf' : '#38bdf8'}
+                            stroke={w.isLocked ? '#f59e0b' : w.isOpen ? '#2dd4bf' : '#38bdf8'}
                             strokeOpacity={isEditMode ? 1 : 0.78}
                             strokeWidth={Math.max(3, 3.6 / Math.min(1, zoom))}
                             strokeDasharray={w.isOpen ? '7 5' : undefined}
@@ -3961,6 +4566,18 @@ export function MapWorkspacePanel({
                     if (kind === 'passable_wall') {
                       return (
                         <g key={w.id} opacity={eraseOpacity}>
+                          {isSelectedStructure && (
+                            <line
+                              x1={x1Px}
+                              y1={y1Px}
+                              x2={x2Px}
+                              y2={y2Px}
+                              stroke="#fbbf24"
+                              strokeOpacity={0.65}
+                              strokeWidth={Math.max(9, 10 / Math.min(1, zoom))}
+                              strokeLinecap="round"
+                            />
+                          )}
                           {isEditMode && (
                             <line
                               x1={x1Px}
@@ -3988,141 +4605,388 @@ export function MapWorkspacePanel({
 
                     if (kind === 'door') {
                       return (
-                        <line
-                          key={w.id}
-                          x1={x1Px}
-                          y1={y1Px}
-                          x2={x2Px}
-                          y2={y2Px}
-                          stroke={w.isOpen ? '#34d399' : '#f59e0b'}
-                          strokeOpacity={eraseOpacity}
-                          strokeWidth={Math.max(4, 5 / Math.min(1, zoom))}
-                          strokeDasharray={w.isOpen ? '8 6' : undefined}
-                          strokeLinecap="round"
-                        />
+                        <g key={w.id} opacity={eraseOpacity}>
+                          {isSelectedStructure && (
+                            <line
+                              x1={x1Px}
+                              y1={y1Px}
+                              x2={x2Px}
+                              y2={y2Px}
+                              stroke="#fbbf24"
+                              strokeOpacity={0.65}
+                              strokeWidth={Math.max(9, 10 / Math.min(1, zoom))}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          <line
+                            x1={x1Px}
+                            y1={y1Px}
+                            x2={x2Px}
+                            y2={y2Px}
+                            stroke={w.isLocked ? '#ef4444' : w.isOpen ? '#34d399' : '#f59e0b'}
+                            strokeWidth={Math.max(4, 5 / Math.min(1, zoom))}
+                            strokeDasharray={w.isOpen ? '8 6' : undefined}
+                            strokeLinecap="round"
+                          />
+                        </g>
                       );
                     }
 
                     // Blocking solid wall (`kind === 'wall'`)
+                    const damaged = w.hpCurrent < w.hpMax;
                     return (
-                      <line
-                        key={w.id}
-                        x1={x1Px}
-                        y1={y1Px}
-                        x2={x2Px}
-                        y2={y2Px}
-                        stroke={isEditMode ? '#f87171' : 'rgba(203, 213, 225, 0.45)'}
-                        strokeOpacity={eraseOpacity}
-                        strokeWidth={
-                          isEditMode
-                            ? Math.max(4, 5 / Math.min(1, zoom))
-                            : Math.max(3, 3.5 / Math.min(1, zoom))
-                        }
-                        strokeLinecap="round"
-                      />
+                      <g key={w.id} opacity={eraseOpacity}>
+                        {isSelectedStructure && (
+                          <line
+                            x1={x1Px}
+                            y1={y1Px}
+                            x2={x2Px}
+                            y2={y2Px}
+                            stroke="#fbbf24"
+                            strokeOpacity={0.65}
+                            strokeWidth={Math.max(9, 10 / Math.min(1, zoom))}
+                            strokeLinecap="round"
+                          />
+                        )}
+                        <line
+                          x1={x1Px}
+                          y1={y1Px}
+                          x2={x2Px}
+                          y2={y2Px}
+                          stroke={
+                            damaged
+                              ? '#fb923c'
+                              : isEditMode
+                                ? '#f87171'
+                                : 'rgba(203, 213, 225, 0.45)'
+                          }
+                          strokeDasharray={damaged ? '10 3' : undefined}
+                          strokeWidth={
+                            isEditMode
+                              ? Math.max(4, 5 / Math.min(1, zoom))
+                              : Math.max(3, 3.5 / Math.min(1, zoom))
+                          }
+                          strokeLinecap="round"
+                        />
+                      </g>
                     );
                   })}
-                </svg>
 
-                {/* Interactive Door & Window Buttons (1-Click Open/Close, or 1-Click Delete when Eraser is selected!) */}
-                {isGm &&
-                  mapWalls
-                    .filter(
-                      (w) => w.isDoor || w.wallKind === 'door' || w.wallKind === 'window'
-                    )
-                    .map((opening) => {
-                      const isWindow = opening.wallKind === 'window' && !opening.isDoor;
-                      const midX =
-                        effectiveOffX + ((opening.x1 + opening.x2) / 2) * effectiveSizePx;
-                      const midY =
-                        effectiveOffY + ((opening.y1 + opening.y2) / 2) * effectiveSizePx;
-                      const isEraserActive = isEditMode && gmTool === 'erase_cell';
-                      const noun = isWindow ? 'janela' : 'porta';
+                  {/* Scene Light Directional Outlines (Visible in Edit Mode or when Light is Selected) */}
+                  {isGm &&
+                    mapLights.map((lt: MapLightSourceRecord) => {
+                      if (lt.xCell === null || lt.yCell === null) return null;
+                      if (!isEditMode && selectedLightId !== lt.id) return null;
+                      const lx = effectiveOffX + lt.xCell * effectiveSizePx;
+                      const ly = effectiveOffY + lt.yCell * effectiveSizePx;
+                      const dimR = lt.dimRadiusCells * effectiveSizePx;
+                      const brightR = lt.brightRadiusCells * effectiveSizePx;
+                      const strokeW = Math.max(1.4, 1.8 / Math.min(1, zoom));
+
+                      if (lt.shape === 'cone') {
+                        return (
+                          <g key={`lt-guide-${lt.id}`} opacity={lt.isActive ? 0.9 : 0.4}>
+                            <path
+                              d={buildLightConeSvgPath(lx, ly, dimR, lt.directionDeg, lt.coneAngleDeg)}
+                              fill={lt.color}
+                              fillOpacity={0.07}
+                              stroke={lt.color}
+                              strokeDasharray="6 4"
+                              strokeWidth={strokeW}
+                            />
+                            <path
+                              d={buildLightConeSvgPath(lx, ly, brightR, lt.directionDeg, lt.coneAngleDeg)}
+                              fill={lt.color}
+                              fillOpacity={0.12}
+                              stroke={lt.color}
+                              strokeWidth={strokeW}
+                            />
+                          </g>
+                        );
+                      }
+
+                      if (lt.shape === 'beam') {
+                        const wPx = Math.max(8, lt.beamWidthCells * effectiveSizePx);
+                        return (
+                          <g key={`lt-guide-${lt.id}`} opacity={lt.isActive ? 0.9 : 0.4}>
+                            <polygon
+                              points={buildLightBeamSvgPolygon(lx, ly, dimR, wPx * 1.4, lt.directionDeg)}
+                              fill={lt.color}
+                              fillOpacity={0.07}
+                              stroke={lt.color}
+                              strokeDasharray="6 4"
+                              strokeWidth={strokeW}
+                            />
+                            <polygon
+                              points={buildLightBeamSvgPolygon(lx, ly, brightR, wPx, lt.directionDeg)}
+                              fill={lt.color}
+                              fillOpacity={0.13}
+                              stroke={lt.color}
+                              strokeWidth={strokeW}
+                            />
+                          </g>
+                        );
+                      }
 
                       return (
-                        <button
-                          key={`open-btn-${opening.id}`}
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (isEraserActive) {
-                              void apiFetch(`/api/walls/${opening.id}`, {
-                                method: 'DELETE',
-                              }).then(() => onRefresh());
-                              return;
-                            }
-                            void apiFetch(`/api/walls/${opening.id}`, {
-                              method: 'PATCH',
-                              json: { isOpen: !opening.isOpen },
-                            }).then(() => onRefresh());
-                          }}
-                          aria-label={
-                            isEraserActive
-                              ? `Apagar ${noun}`
-                              : opening.isOpen
-                                ? `Fechar ${noun}`
-                                : `Abrir ${noun}`
-                          }
-                          title={
-                            isEraserActive
-                              ? `Clique para apagar esta ${noun}`
-                              : isWindow
-                                ? opening.isOpen
-                                  ? 'Janela aberta (luz/visão e passagem livres — clique p/ fechar)'
-                                  : 'Janela fechada (luz/visão passam, bloqueia movimento — clique p/ abrir passagem)'
-                                : opening.isOpen
-                                  ? 'Porta aberta (clique para fechar)'
-                                  : 'Porta fechada (clique para abrir)'
-                          }
-                          className={`${isWindow ? 'rounded-lg' : 'rounded-full'} border flex items-center justify-center cursor-pointer shadow-lg`}
-                          style={{
-                            position: 'absolute',
-                            left: `${midX - 15}px`,
-                            top: `${midY - 15}px`,
-                            width: '30px',
-                            height: '30px',
-                            transform: `scale(${pinInvScale})`,
-                            zIndex: 30,
-                            background: isEraserActive
-                              ? '#7f1d1d'
-                              : isWindow
-                                ? opening.isOpen
-                                  ? '#115e59'
-                                  : '#0c4a6e'
-                                : opening.isOpen
-                                  ? '#065f46'
-                                  : 'var(--bg-surface)',
-                            borderColor: isEraserActive
-                              ? '#f87171'
-                              : isWindow
-                                ? opening.isOpen
-                                  ? '#2dd4bf'
-                                  : '#38bdf8'
-                                : opening.isOpen
-                                  ? '#34d399'
-                                  : 'var(--accent-amber)',
-                            color: isEraserActive
-                              ? '#fecaca'
-                              : isWindow
-                                ? '#e0f2fe'
-                                : opening.isOpen
-                                  ? '#ecfdf5'
-                                  : 'var(--accent-amber)',
-                          }}
-                        >
-                          {isEraserActive ? (
-                            <Trash2 size={13} aria-hidden="true" />
-                          ) : isWindow ? (
-                            <WindowPaneGlyph isOpen={opening.isOpen} />
-                          ) : opening.isOpen ? (
-                            <DoorOpen size={14} aria-hidden="true" />
-                          ) : (
-                            <DoorClosed size={14} aria-hidden="true" />
-                          )}
-                        </button>
+                        <g key={`lt-guide-${lt.id}`} opacity={lt.isActive ? 0.8 : 0.35}>
+                          <circle
+                            cx={lx}
+                            cy={ly}
+                            r={dimR}
+                            fill="none"
+                            stroke={lt.color}
+                            strokeDasharray="6 5"
+                            strokeWidth={strokeW}
+                          />
+                        </g>
                       );
                     })}
+                </svg>
+
+                {/* Interactive Door & Window Buttons (GM & Players! Supports Lock Status, Shattered HP & Inspector) */}
+                {mapWalls
+                  .filter(
+                    (w) => w.isDoor || w.wallKind === 'door' || w.wallKind === 'window'
+                  )
+                  .map((opening) => {
+                    const midCellX = (opening.x1 + opening.x2) / 2;
+                    const midCellY = (opening.y1 + opening.y2) / 2;
+
+                    // Anti-cheat Fog-of-War check for non-GM viewers
+                    if (effectiveViewerUserId && visionStates) {
+                      let anyNearExplored = false;
+                      for (let dy = -1; dy <= 1; dy++) {
+                        for (let dx = -1; dx <= 1; dx++) {
+                          const cx = Math.max(
+                            0,
+                            Math.min(effectiveGridCols - 1, Math.floor(midCellX) + dx)
+                          );
+                          const cy = Math.max(
+                            0,
+                            Math.min(effectiveGridRows - 1, Math.floor(midCellY) + dy)
+                          );
+                          if ((visionStates[cy * effectiveGridCols + cx] ?? 0) >= VISION_EXPLORED) {
+                            anyNearExplored = true;
+                          }
+                        }
+                      }
+                      if (!anyNearExplored) return null;
+                    }
+
+                    const isWindow = opening.wallKind === 'window' && !opening.isDoor;
+                    const midX = effectiveOffX + midCellX * effectiveSizePx;
+                    const midY = effectiveOffY + midCellY * effectiveSizePx;
+                    const isEraserActive = isEditMode && gmTool === 'erase_cell';
+                    const destroyed = isWallDestroyed(opening);
+                    const lockedActive = opening.isLocked && !destroyed;
+                    const noun = isWindow ? 'janela' : 'porta';
+
+                    return (
+                      <button
+                        key={`open-btn-${opening.id}`}
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMoveError(null);
+                          if (isEraserActive && isGm) {
+                            void apiFetch(`/api/walls/${opening.id}`, {
+                              method: 'DELETE',
+                            }).then(() => {
+                              if (selectedWallId === opening.id) setSelectedWallId(null);
+                              return onRefresh();
+                            });
+                            return;
+                          }
+                          if (isGm) {
+                            setSelectedTokenId(null);
+                            setSelectedMapVehicleId(null);
+                            setSelectedLightId(null);
+                            setSelectedWallId(opening.id);
+                            if (isEditMode && gmTool === 'select') {
+                              return;
+                            }
+                            if (lockedActive || destroyed) {
+                              return;
+                            }
+                          }
+                          if (destroyed) return;
+                          void apiFetch(`/api/walls/${opening.id}`, {
+                            method: 'PATCH',
+                            json: { isOpen: !opening.isOpen },
+                          })
+                            .then(() => onRefresh())
+                            .catch((err: unknown) => {
+                              setMoveError(
+                                err instanceof Error
+                                  ? err.message
+                                  : `Esta ${noun} está trancada.`
+                              );
+                            });
+                        }}
+                        aria-label={
+                          isEraserActive
+                            ? `Apagar ${noun}`
+                            : destroyed
+                              ? `${noun} destruída / arrombada`
+                              : lockedActive
+                                ? `${noun} trancada`
+                                : opening.isOpen
+                                  ? `Fechar ${noun}`
+                                  : `Abrir ${noun}`
+                        }
+                        title={
+                          isEraserActive
+                            ? `Clique para apagar esta ${noun}`
+                            : destroyed
+                              ? `💥 ${noun.toUpperCase()} ARROMBADA / DESTRUÍDA (0/${opening.hpMax} PV — passagem livre)`
+                              : lockedActive
+                                ? `🔒 ${noun.toUpperCase()} TRANCADA${isGm && opening.lockDc ? ` (CD ${opening.lockDc})` : ''} — ${opening.hpCurrent}/${opening.hpMax} PV`
+                                : `${isWindow ? 'Janela' : 'Porta'} ${opening.isOpen ? 'aberta' : 'fechada'} (${opening.hpCurrent}/${opening.hpMax} PV — clique p/ ${opening.isOpen ? 'fechar' : 'abrir'})`
+                        }
+                        className={`${isWindow ? 'rounded-lg' : 'rounded-full'} border flex items-center justify-center cursor-pointer shadow-lg`}
+                        style={{
+                          position: 'absolute',
+                          left: `${midX - 15}px`,
+                          top: `${midY - 15}px`,
+                          width: '30px',
+                          height: '30px',
+                          transform: `scale(${pinInvScale})`,
+                          zIndex: 30,
+                          background: isEraserActive
+                            ? '#7f1d1d'
+                            : destroyed
+                              ? '#1e293b'
+                              : lockedActive
+                                ? '#451a03'
+                                : isWindow
+                                  ? opening.isOpen
+                                    ? '#115e59'
+                                    : '#0c4a6e'
+                                  : opening.isOpen
+                                    ? '#065f46'
+                                    : 'var(--bg-surface)',
+                          borderColor:
+                            selectedWallId === opening.id
+                              ? '#fbbf24'
+                              : isEraserActive
+                                ? '#f87171'
+                                : destroyed
+                                  ? '#94a3b8'
+                                  : lockedActive
+                                    ? '#ef4444'
+                                    : isWindow
+                                      ? opening.isOpen
+                                        ? '#2dd4bf'
+                                        : '#38bdf8'
+                                      : opening.isOpen
+                                        ? '#34d399'
+                                        : 'var(--accent-amber)',
+                          color: isEraserActive
+                            ? '#fecaca'
+                            : destroyed
+                              ? '#cbd5e1'
+                              : lockedActive
+                                ? '#fca5a5'
+                                : isWindow
+                                  ? '#e0f2fe'
+                                  : opening.isOpen
+                                    ? '#ecfdf5'
+                                    : 'var(--accent-amber)',
+                        }}
+                      >
+                        {isEraserActive ? (
+                          <Trash2 size={13} aria-hidden="true" />
+                        ) : destroyed ? (
+                          <span className="text-[12px]" aria-hidden="true">💥</span>
+                        ) : lockedActive ? (
+                          <Lock size={13} aria-hidden="true" />
+                        ) : isWindow ? (
+                          <WindowPaneGlyph isOpen={opening.isOpen} />
+                        ) : opening.isOpen ? (
+                          <DoorOpen size={14} aria-hidden="true" />
+                        ) : (
+                          <DoorClosed size={14} aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+
+                {/* Interactive Scene Light Source Markers (GM Only — Click to Aim, Toggle, Attach or Delete!) */}
+                {isGm &&
+                  mapLights.map((lt: MapLightSourceRecord) => {
+                    if (lt.xCell === null || lt.yCell === null) return null;
+                    const lx = effectiveOffX + lt.xCell * effectiveSizePx;
+                    const ly = effectiveOffY + lt.yCell * effectiveSizePx;
+                    const isEraserActive = isEditMode && gmTool === 'erase_cell';
+                    const isLtSelected = selectedLightId === lt.id;
+
+                    return (
+                      <button
+                        key={`light-marker-${lt.id}`}
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isEraserActive) {
+                            void apiFetch(`/api/lights/${lt.id}`, {
+                              method: 'DELETE',
+                            }).then(() => {
+                              if (selectedLightId === lt.id) setSelectedLightId(null);
+                              return onRefresh();
+                            });
+                            return;
+                          }
+                          setSelectedTokenId(null);
+                          setSelectedMapVehicleId(null);
+                          setSelectedWallId(null);
+                          setSelectedLightId((cur) => (cur === lt.id ? null : lt.id));
+                        }}
+                        aria-label={`Fonte de luz ${lt.label}`}
+                        title={`${lt.label} (${lt.shape === 'cone' ? `Cone ${lt.coneAngleDeg}° @ ${Math.round(lt.directionDeg)}°` : lt.shape === 'beam' ? `Feixe @ ${Math.round(lt.directionDeg)}°` : '360°'}) — clique p/ configurar`}
+                        className="rounded-full border flex items-center justify-center cursor-pointer shadow-lg"
+                        style={{
+                          position: 'absolute',
+                          left: `${lx - 13}px`,
+                          top: `${ly - 13}px`,
+                          width: '26px',
+                          height: '26px',
+                          transform: `scale(${pinInvScale})`,
+                          zIndex: 31,
+                          opacity: isEditMode || isLtSelected ? 0.96 : 0.65,
+                          background: isEraserActive
+                            ? '#7f1d1d'
+                            : lt.isActive
+                              ? 'rgba(15, 23, 42, 0.92)'
+                              : 'rgba(15, 23, 42, 0.6)',
+                          borderColor: isLtSelected
+                            ? '#fbbf24'
+                            : isEraserActive
+                              ? '#f87171'
+                              : lt.isActive
+                                ? lt.color
+                                : '#64748b',
+                          color: isEraserActive
+                            ? '#fecaca'
+                            : lt.isActive
+                              ? lt.color
+                              : '#94a3b8',
+                          boxShadow: lt.isActive ? `0 0 12px ${lt.color}` : undefined,
+                        }}
+                      >
+                        {isEraserActive ? (
+                          <Trash2 size={12} aria-hidden="true" />
+                        ) : lt.shape === 'beam' ? (
+                          <Zap size={12} aria-hidden="true" />
+                        ) : lt.shape === 'cone' ? (
+                          <Crosshair size={12} aria-hidden="true" />
+                        ) : (
+                          <Flame size={12} aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
 
                 {/* Vehicle Hull Tokens Layer (`map_vehicles` — Material Entities Without Consciousness) */}
                 {displayedMapVehicles.map((mv) => {
@@ -4495,8 +5359,13 @@ export function MapWorkspacePanel({
                 LIVE CREATION PREVIEWS (1px-Anchored Walls, Fences, Doors, Windows, Lights, Macro Fog & Pins!)
                 Rendered at zIndex 36 so previews stay 100% visible even in dark dungeons!
                ============================================================== */}
-            {isEditMode &&
-              (hoverAnchor || wallAnchor || newPinCoords || roomDraftPoints.length > 0) && (
+            {(Boolean(aimingLightId) ||
+              (isEditMode &&
+                (hoverAnchor ||
+                  wallAnchor ||
+                  lightFocusOrigin ||
+                  newPinCoords ||
+                  roomDraftPoints.length > 0))) && (
               <>
                 {/* 1. SVG Geometry Preview Layer (Walls, Rooms, Passable Walls, Doors, Windows, Lights & Macro Fog) */}
                 <svg
@@ -4783,39 +5652,213 @@ export function MapWorkspacePanel({
                       );
                     })()}
 
-                  {/* Fixed Light Live Radius Preview (`add_light`) */}
+                  {/* Fixed & Directional Light Live Preview (`add_light` OR `aimingLightId`) */}
                   {currentMap.mapType === 'tactical' &&
-                    gmTool === 'add_light' &&
-                    hoverAnchor && (
-                      <g>
-                        <circle
-                          cx={hoverAnchor.pxX}
-                          cy={hoverAnchor.pxY}
-                          r={6 * effectiveSizePx}
-                          fill="rgba(251, 191, 36, 0.06)"
-                          stroke="rgba(251, 191, 36, 0.45)"
-                          strokeDasharray="8 6"
-                          strokeWidth={Math.max(1.5, 2 / Math.min(1, zoom))}
-                        />
-                        <circle
-                          cx={hoverAnchor.pxX}
-                          cy={hoverAnchor.pxY}
-                          r={4 * effectiveSizePx}
-                          fill="rgba(251, 191, 36, 0.12)"
-                          stroke="rgba(251, 191, 36, 0.85)"
-                          strokeDasharray="5 4"
-                          strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
-                        />
-                        <circle
-                          cx={hoverAnchor.pxX}
-                          cy={hoverAnchor.pxY}
-                          r={Math.max(5, 6 / Math.min(1, zoom))}
-                          fill="#fbbf24"
-                          stroke="#0f172a"
-                          strokeWidth={2}
-                        />
-                      </g>
-                    )}
+                    ((isEditMode && gmTool === 'add_light' && (hoverAnchor || lightFocusOrigin)) ||
+                      (Boolean(aimingLightId) && hoverAnchor)) &&
+                    (() => {
+                      if (aimingLightId && hoverAnchor) {
+                        const targetLt = mapLights.find((l) => l.id === aimingLightId);
+                        if (!targetLt || targetLt.xCell === null || targetLt.yCell === null) {
+                          return null;
+                        }
+                        const ox = effectiveOffX + targetLt.xCell * effectiveSizePx;
+                        const oy = effectiveOffY + targetLt.yCell * effectiveSizePx;
+                        const deg =
+                          ((Math.atan2(hoverAnchor.pxY - oy, hoverAnchor.pxX - ox) * 180) /
+                            Math.PI +
+                            360) %
+                          360;
+                        const dimR = targetLt.dimRadiusCells * effectiveSizePx;
+                        const brightR = targetLt.brightRadiusCells * effectiveSizePx;
+                        const effShape = targetLt.shape === 'radial' ? 'cone' : targetLt.shape;
+                        return (
+                          <g>
+                            {effShape === 'beam' ? (
+                              <polygon
+                                points={buildLightBeamSvgPolygon(
+                                  ox,
+                                  oy,
+                                  dimR,
+                                  Math.max(8, targetLt.beamWidthCells * effectiveSizePx),
+                                  deg
+                                )}
+                                fill={targetLt.color}
+                                fillOpacity={0.18}
+                                stroke={targetLt.color}
+                                strokeDasharray="6 4"
+                                strokeWidth={Math.max(2, 2.5 / Math.min(1, zoom))}
+                              />
+                            ) : (
+                              <>
+                                <path
+                                  d={buildLightConeSvgPath(
+                                    ox,
+                                    oy,
+                                    dimR,
+                                    deg,
+                                    targetLt.coneAngleDeg >= 360 ? 60 : targetLt.coneAngleDeg
+                                  )}
+                                  fill={targetLt.color}
+                                  fillOpacity={0.12}
+                                  stroke={targetLt.color}
+                                  strokeDasharray="6 4"
+                                  strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                                />
+                                <path
+                                  d={buildLightConeSvgPath(
+                                    ox,
+                                    oy,
+                                    brightR,
+                                    deg,
+                                    targetLt.coneAngleDeg >= 360 ? 60 : targetLt.coneAngleDeg
+                                  )}
+                                  fill={targetLt.color}
+                                  fillOpacity={0.2}
+                                  stroke={targetLt.color}
+                                  strokeWidth={Math.max(2, 2.5 / Math.min(1, zoom))}
+                                />
+                              </>
+                            )}
+                          </g>
+                        );
+                      }
+
+                      const originPt = lightFocusOrigin ?? hoverAnchor;
+                      if (!originPt) return null;
+                      const endPt = hoverAnchor ?? originPt;
+                      const dimR = Math.max(lightBrightDraft, lightDimDraft) * effectiveSizePx;
+                      const brightR = lightBrightDraft * effectiveSizePx;
+                      const deg =
+                        lightFocusOrigin &&
+                        Math.hypot(endPt.pxX - originPt.pxX, endPt.pxY - originPt.pxY) > 1
+                          ? ((Math.atan2(endPt.pxY - originPt.pxY, endPt.pxX - originPt.pxX) *
+                              180) /
+                              Math.PI +
+                              360) %
+                            360
+                          : 0;
+
+                      if (lightShapeDraft === 'cone') {
+                        return (
+                          <g>
+                            <path
+                              d={buildLightConeSvgPath(
+                                originPt.pxX,
+                                originPt.pxY,
+                                dimR,
+                                deg,
+                                lightConeAngleDraft
+                              )}
+                              fill={lightColorDraft}
+                              fillOpacity={0.1}
+                              stroke={lightColorDraft}
+                              strokeDasharray="8 6"
+                              strokeWidth={Math.max(1.5, 2 / Math.min(1, zoom))}
+                            />
+                            <path
+                              d={buildLightConeSvgPath(
+                                originPt.pxX,
+                                originPt.pxY,
+                                brightR,
+                                deg,
+                                lightConeAngleDraft
+                              )}
+                              fill={lightColorDraft}
+                              fillOpacity={0.18}
+                              stroke={lightColorDraft}
+                              strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                            />
+                            <circle
+                              cx={originPt.pxX}
+                              cy={originPt.pxY}
+                              r={Math.max(5, 6 / Math.min(1, zoom))}
+                              fill={lightColorDraft}
+                              stroke="#0f172a"
+                              strokeWidth={2}
+                            />
+                          </g>
+                        );
+                      }
+
+                      if (lightShapeDraft === 'beam') {
+                        const wPx = Math.max(8, lightBeamWidthDraft * effectiveSizePx);
+                        return (
+                          <g>
+                            <polygon
+                              points={buildLightBeamSvgPolygon(
+                                originPt.pxX,
+                                originPt.pxY,
+                                dimR,
+                                wPx * 1.35,
+                                deg
+                              )}
+                              fill={lightColorDraft}
+                              fillOpacity={0.1}
+                              stroke={lightColorDraft}
+                              strokeDasharray="8 5"
+                              strokeWidth={Math.max(1.5, 2 / Math.min(1, zoom))}
+                            />
+                            <polygon
+                              points={buildLightBeamSvgPolygon(
+                                originPt.pxX,
+                                originPt.pxY,
+                                brightR,
+                                wPx,
+                                deg
+                              )}
+                              fill={lightColorDraft}
+                              fillOpacity={0.2}
+                              stroke={lightColorDraft}
+                              strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                            />
+                            <circle
+                              cx={originPt.pxX}
+                              cy={originPt.pxY}
+                              r={Math.max(5, 6 / Math.min(1, zoom))}
+                              fill={lightColorDraft}
+                              stroke="#0f172a"
+                              strokeWidth={2}
+                            />
+                          </g>
+                        );
+                      }
+
+                      return (
+                        <g>
+                          <circle
+                            cx={originPt.pxX}
+                            cy={originPt.pxY}
+                            r={dimR}
+                            fill={lightColorDraft}
+                            fillOpacity={0.07}
+                            stroke={lightColorDraft}
+                            strokeOpacity={0.5}
+                            strokeDasharray="8 6"
+                            strokeWidth={Math.max(1.5, 2 / Math.min(1, zoom))}
+                          />
+                          <circle
+                            cx={originPt.pxX}
+                            cy={originPt.pxY}
+                            r={brightR}
+                            fill={lightColorDraft}
+                            fillOpacity={0.14}
+                            stroke={lightColorDraft}
+                            strokeOpacity={0.85}
+                            strokeDasharray="5 4"
+                            strokeWidth={Math.max(1.8, 2.2 / Math.min(1, zoom))}
+                          />
+                          <circle
+                            cx={originPt.pxX}
+                            cy={originPt.pxY}
+                            r={Math.max(5, 6 / Math.min(1, zoom))}
+                            fill={lightColorDraft}
+                            stroke="#0f172a"
+                            strokeWidth={2}
+                          />
+                        </g>
+                      );
+                    })()}
 
                   {/* Macro Fog Reveal Circle Live Preview (`macro_reveal`) */}
                   {currentMap.mapType === 'macro' &&
@@ -5497,7 +6540,9 @@ export function MapWorkspacePanel({
               Abrir Ficha
             </button>
 
-            {isGm && (
+            {(isGm ||
+              selectedToken.controllerUserId === currentUserId ||
+              selectedToken.ownerUserId === currentUserId) && (
               <button
                 type="button"
                 onClick={() =>
@@ -5508,10 +6553,12 @@ export function MapWorkspacePanel({
                     return onRefresh();
                   })
                 }
-                className="px-2.5 py-1 rounded-lg border cursor-pointer"
+                className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+                title="Retirar este token do mapa (a ficha continua salva na aventura)"
               >
-                Remover
+                <Trash2 size={12} aria-hidden="true" />
+                <span>Remover do Mapa</span>
               </button>
             )}
           </div>
@@ -5544,7 +6591,7 @@ export function MapWorkspacePanel({
             )}
           </div>
 
-          {isGm && (
+          {(isGm || selectedMapVehicle.helmUserId === currentUserId) && (
             <button
               type="button"
               onClick={() =>
@@ -5555,12 +6602,479 @@ export function MapWorkspacePanel({
                   return onRefresh();
                 })
               }
-              className="px-2.5 py-1 rounded-lg border cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
             >
-              Remover do Mapa
+              <Trash2 size={12} aria-hidden="true" />
+              <span>Remover do Mapa</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* ====================================================================
+          4B. SELECTED STRUCTURE INSPECTOR (WALL / FENCE / DOOR / WINDOW: HP & LOCKS!)
+         ==================================================================== */}
+      {isGm && selectedWall && currentMap?.mapType === 'tactical' && (
+        <div
+          className="rounded-xl border p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--accent-amber)' }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <strong className="font-display text-sm">
+              {selectedWall.wallKind === 'door' || selectedWall.isDoor
+                ? '🚪 Porta'
+                : selectedWall.wallKind === 'window'
+                  ? '🪟 Janela'
+                  : selectedWall.wallKind === 'passable_wall'
+                    ? '🚧 Parede Atravessável / Cerca'
+                    : '🧱 Parede Bloqueante'}
+            </strong>
+
+            <span
+              className="px-2.5 py-0.5 rounded-full border font-mono-tabular font-bold"
+              style={{
+                borderColor:
+                  selectedWall.hpCurrent <= 0 ? 'var(--status-err)' : 'var(--border-subtle)',
+                color:
+                  selectedWall.hpCurrent <= 0 ? 'var(--status-err)' : 'var(--fg-primary)',
+                background: 'var(--bg-surface)',
+              }}
+            >
+              {selectedWall.hpCurrent <= 0
+                ? `💥 Arrombada / Destruída (0/${selectedWall.hpMax} PV)`
+                : `🛡️ Vida: ${selectedWall.hpCurrent}/${selectedWall.hpMax} PV`}
+            </span>
+
+            {(selectedWall.wallKind === 'door' ||
+              selectedWall.isDoor ||
+              selectedWall.wallKind === 'window') && (
+              <span
+                className="px-2.5 py-0.5 rounded-full font-bold"
+                style={{
+                  background: selectedWall.isLocked
+                    ? 'rgba(239, 68, 68, 0.16)'
+                    : 'rgba(52, 211, 153, 0.15)',
+                  color: selectedWall.isLocked ? '#f87171' : '#34d399',
+                }}
+              >
+                {selectedWall.isLocked
+                  ? `🔒 Trancada${selectedWall.lockDc ? ` (CD ${selectedWall.lockDc})` : ''}`
+                  : selectedWall.isOpen
+                    ? '🔓 Destrancada • Aberta'
+                    : '🔓 Destrancada • Fechada'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Door & Window Lock / Open Controls */}
+            {(selectedWall.wallKind === 'door' ||
+              selectedWall.isDoor ||
+              selectedWall.wallKind === 'window') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void apiFetch(`/api/walls/${selectedWall.id}`, {
+                      method: 'PATCH',
+                      json: { isLocked: !selectedWall.isLocked },
+                    }).then(() => onRefresh())
+                  }
+                  className="px-2.5 py-1 rounded-lg border font-bold inline-flex items-center gap-1 cursor-pointer"
+                  style={{
+                    background: selectedWall.isLocked ? 'var(--accent-amber)' : 'var(--bg-surface)',
+                    color: selectedWall.isLocked ? 'var(--accent-amber-fg)' : 'var(--fg-primary)',
+                    borderColor: 'var(--border-strong)',
+                  }}
+                >
+                  {selectedWall.isLocked ? (
+                    <>
+                      <Unlock size={12} aria-hidden="true" />
+                      <span>Destrancar</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock size={12} aria-hidden="true" />
+                      <span>Trancar</span>
+                    </>
+                  )}
+                </button>
+
+                <label className="flex items-center gap-1">
+                  <span style={{ color: 'var(--fg-muted)' }}>CD:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    placeholder="—"
+                    value={selectedWall.lockDc ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      void apiFetch(`/api/walls/${selectedWall.id}`, {
+                        method: 'PATCH',
+                        json: { lockDc: v ? Math.max(1, Math.min(100, Number(v))) : null },
+                      }).then(() => onRefresh());
+                    }}
+                    className="w-14 px-2 py-1 rounded-lg border font-mono-tabular"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  disabled={selectedWall.hpCurrent <= 0}
+                  onClick={() =>
+                    void apiFetch(`/api/walls/${selectedWall.id}`, {
+                      method: 'PATCH',
+                      json: {
+                        isOpen: !selectedWall.isOpen,
+                        isLocked: !selectedWall.isOpen ? false : selectedWall.isLocked,
+                      },
+                    }).then(() => onRefresh())
+                  }
+                  className="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  {selectedWall.isOpen ? 'Fechar' : 'Abrir'}
+                </button>
+              </>
+            )}
+
+            {/* Damage / Destroy / Repair Structure HP Controls */}
+            {([-10, -5, -1] as const).map((delta) => (
+              <button
+                key={delta}
+                type="button"
+                onClick={() =>
+                  void apiFetch(`/api/walls/${selectedWall.id}`, {
+                    method: 'PATCH',
+                    json: { hpDelta: delta },
+                  }).then(() => onRefresh())
+                }
+                className="px-2 py-1 rounded-lg border font-mono-tabular font-bold cursor-pointer"
+                style={{
+                  background: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--status-err)',
+                }}
+                title={`Causar ${Math.abs(delta)} de dano estrutural`}
+              >
+                {delta} PV
+              </button>
+            ))}
+
+            {selectedWall.hpCurrent > 0 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  void apiFetch(`/api/walls/${selectedWall.id}`, {
+                    method: 'PATCH',
+                    json: { hpCurrent: 0 },
+                  }).then(() => onRefresh())
+                }
+                className="px-2.5 py-1 rounded-lg border font-bold cursor-pointer"
+                style={{
+                  background: 'rgba(239, 68, 68, 0.15)',
+                  borderColor: 'var(--status-err)',
+                  color: 'var(--status-err)',
+                }}
+              >
+                💥 Arrombar / Destruir
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  void apiFetch(`/api/walls/${selectedWall.id}`, {
+                    method: 'PATCH',
+                    json: { hpCurrent: selectedWall.hpMax },
+                  }).then(() => onRefresh())
+                }
+                className="px-2.5 py-1 rounded-lg border font-bold cursor-pointer"
+                style={{
+                  background: 'rgba(52, 211, 153, 0.16)',
+                  borderColor: '#34d399',
+                  color: '#34d399',
+                }}
+              >
+                🔧 Reparar (100%)
+              </button>
+            )}
+
+            {selectedWall.hpCurrent > 0 && selectedWall.hpCurrent < selectedWall.hpMax && (
+              <button
+                type="button"
+                onClick={() =>
+                  void apiFetch(`/api/walls/${selectedWall.id}`, {
+                    method: 'PATCH',
+                    json: { hpCurrent: selectedWall.hpMax },
+                  }).then(() => onRefresh())
+                }
+                className="px-2 py-1 rounded-lg border font-semibold cursor-pointer"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                🔧 Reparar
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                void apiFetch(`/api/walls/${selectedWall.id}`, {
+                  method: 'DELETE',
+                }).then(() => {
+                  setSelectedWallId(null);
+                  return onRefresh();
+                })
+              }
+              className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+            >
+              <Trash2 size={12} aria-hidden="true" />
+              <span>Excluir</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedWallId(null)}
+              className="px-2 py-1 rounded-lg border cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          4C. SELECTED SCENE LIGHT SOURCE INSPECTOR (FOCUS, DIRECTION, SHAPE & COUPLING!)
+         ==================================================================== */}
+      {isGm && selectedLight && currentMap?.mapType === 'tactical' && (
+        <div
+          className="rounded-xl border p-2.5 sm:p-3 flex flex-col gap-2 shrink-0"
+          style={{ background: 'var(--bg-elevated)', borderColor: selectedLight.color }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <strong className="font-display text-sm">🔦 {selectedLight.label}</strong>
+              <span
+                className="px-2 py-0.5 rounded-full border font-mono-tabular"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                {selectedLight.shape === 'cone'
+                  ? `Cone ${selectedLight.coneAngleDeg}° @ ${Math.round(selectedLight.directionDeg)}°`
+                  : selectedLight.shape === 'beam'
+                    ? `Feixe Reto (${selectedLight.beamWidthCells} cél.) @ ${Math.round(selectedLight.directionDeg)}°`
+                    : 'Radial 360°'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void apiFetch(`/api/lights/${selectedLight.id}`, {
+                    method: 'PATCH',
+                    json: { isActive: !selectedLight.isActive },
+                  }).then(() => onRefresh())
+                }
+                className="px-2.5 py-1 rounded-lg border font-bold cursor-pointer"
+                style={{
+                  background: selectedLight.isActive ? 'var(--accent-amber)' : 'var(--bg-surface)',
+                  color: selectedLight.isActive ? 'var(--accent-amber-fg)' : 'var(--fg-secondary)',
+                  borderColor: 'var(--border-strong)',
+                }}
+              >
+                {selectedLight.isActive ? '💡 Acesa (Apagar)' : '🌑 Apagada (Acender)'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAimingLightId((cur) => (cur === selectedLight.id ? null : selectedLight.id))}
+                className="px-2.5 py-1 rounded-lg border font-bold inline-flex items-center gap-1 cursor-pointer"
+                style={{
+                  background:
+                    aimingLightId === selectedLight.id
+                      ? 'var(--accent-amber-soft)'
+                      : 'var(--bg-surface)',
+                  borderColor: 'var(--accent-amber)',
+                  color: 'var(--accent-amber)',
+                }}
+              >
+                <Crosshair size={12} aria-hidden="true" />
+                <span>
+                  {aimingLightId === selectedLight.id ? 'Cancelando Mira...' : 'Apontar no Mapa'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void apiFetch(`/api/lights/${selectedLight.id}`, {
+                    method: 'DELETE',
+                  }).then(() => {
+                    setSelectedLightId(null);
+                    return onRefresh();
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+                <span>Excluir Luz</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedLightId(null)}
+                className="px-2 py-1 rounded-lg border cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <label className="flex items-center gap-1">
+              <span style={{ color: 'var(--fg-muted)' }}>Formato:</span>
+              <select
+                value={selectedLight.shape}
+                onChange={(e) => {
+                  const nextShape = e.target.value as MapLightShape;
+                  void apiFetch(`/api/lights/${selectedLight.id}`, {
+                    method: 'PATCH',
+                    json: {
+                      shape: nextShape,
+                      coneAngleDeg:
+                        nextShape === 'cone' && selectedLight.coneAngleDeg >= 360
+                          ? 60
+                          : selectedLight.coneAngleDeg,
+                    },
+                  }).then(() => onRefresh());
+                }}
+                className="px-2 py-1 rounded-lg border font-semibold"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <option value="radial">Radial 360°</option>
+                <option value="cone">Cone Direcional (Farol/Lanterna)</option>
+                <option value="beam">Feixe Reto</option>
+              </select>
+            </label>
+
+            {selectedLight.shape !== 'radial' && (
+              <label className="flex items-center gap-1.5">
+                <span style={{ color: 'var(--fg-muted)' }}>Direção ({Math.round(selectedLight.directionDeg)}°):</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={359}
+                  value={Math.round(selectedLight.directionDeg)}
+                  onChange={(e) =>
+                    void apiFetch(`/api/lights/${selectedLight.id}`, {
+                      method: 'PATCH',
+                      json: { directionDeg: Number(e.target.value) },
+                    }).then(() => onRefresh())
+                  }
+                  className="w-28"
+                />
+              </label>
+            )}
+
+            {selectedLight.shape === 'cone' && (
+              <label className="flex items-center gap-1">
+                <span style={{ color: 'var(--fg-muted)' }}>Abertura (°):</span>
+                <input
+                  type="number"
+                  min={8}
+                  max={350}
+                  value={selectedLight.coneAngleDeg}
+                  onChange={(e) =>
+                    void apiFetch(`/api/lights/${selectedLight.id}`, {
+                      method: 'PATCH',
+                      json: { coneAngleDeg: Math.max(8, Math.min(350, Number(e.target.value) || 60)) },
+                    }).then(() => onRefresh())
+                  }
+                  className="w-16 px-2 py-1 rounded-lg border font-mono-tabular"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                />
+              </label>
+            )}
+
+            {selectedLight.shape === 'beam' && (
+              <label className="flex items-center gap-1">
+                <span style={{ color: 'var(--fg-muted)' }}>Largura (cél.):</span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={12}
+                  step={0.2}
+                  value={selectedLight.beamWidthCells}
+                  onChange={(e) =>
+                    void apiFetch(`/api/lights/${selectedLight.id}`, {
+                      method: 'PATCH',
+                      json: { beamWidthCells: Math.max(0.5, Number(e.target.value) || 1.2) },
+                    }).then(() => onRefresh())
+                  }
+                  className="w-16 px-2 py-1 rounded-lg border font-mono-tabular"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                />
+              </label>
+            )}
+
+            <label className="flex items-center gap-1">
+              <span style={{ color: 'var(--fg-muted)' }}>Acoplar a:</span>
+              <select
+                value={
+                  selectedLight.attachedVehicleId
+                    ? `veh:${selectedLight.attachedVehicleId}`
+                    : selectedLight.attachedTokenId
+                      ? `tok:${selectedLight.attachedTokenId}`
+                      : ''
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const attachedVehicleId = val.startsWith('veh:') ? val.slice(4) : null;
+                  const attachedTokenId = val.startsWith('tok:') ? val.slice(4) : null;
+                  void apiFetch(`/api/lights/${selectedLight.id}`, {
+                    method: 'PATCH',
+                    json: { attachedVehicleId, attachedTokenId },
+                  }).then(() => onRefresh());
+                }}
+                className="px-2 py-1 rounded-lg border font-semibold"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <option value="">Fixa no Cenário</option>
+                {rawMapVehicles.map((mv) => (
+                  <option key={`veh:${mv.id}`} value={`veh:${mv.id}`}>
+                    🚗 Veículo: {mv.vehicleName}
+                  </option>
+                ))}
+                {rawMapTokens.map((tk) => (
+                  <option key={`tok:${tk.id}`} value={`tok:${tk.id}`}>
+                    🧍 Token: {tk.creatureName}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1">
+              <span style={{ color: 'var(--fg-muted)' }}>Cor:</span>
+              <input
+                type="color"
+                value={selectedLight.color}
+                onChange={(e) =>
+                  void apiFetch(`/api/lights/${selectedLight.id}`, {
+                    method: 'PATCH',
+                    json: { color: e.target.value },
+                  }).then(() => onRefresh())
+                }
+                className="h-7 w-9 rounded border cursor-pointer"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              />
+            </label>
+          </div>
         </div>
       )}
 
@@ -5969,6 +7483,46 @@ export function MapWorkspacePanel({
             </button>
           </div>
         </form>
+      </LightDismissDialog>
+
+      <LightDismissDialog
+        open={deleteMapConfirmOpen && Boolean(currentMap)}
+        onClose={() => setDeleteMapConfirmOpen(false)}
+        size="sm"
+        title="Excluir Mapa da Aventura?"
+        subtitle={
+          currentMap
+            ? `Tem certeza que deseja excluir o mapa "${currentMap.name}"? Baús de espólio na aventura serão preservados sem vínculo de mapa.`
+            : undefined
+        }
+      >
+        <div className="flex justify-end gap-2 pt-2 text-xs">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setDeleteMapConfirmOpen(false)}
+            className="px-4 py-2 rounded-xl border font-semibold cursor-pointer"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!currentMap) return;
+              const targetId = currentMap.id;
+              setDeleteMapConfirmOpen(false);
+              void apiFetch(`/api/maps/${targetId}`, { method: 'DELETE' }).then(() => {
+                setSelectedMapId(null);
+                return onRefresh();
+              });
+            }}
+            className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--status-err)', color: '#ffffff' }}
+          >
+            Excluir Mapa
+          </button>
+        </div>
       </LightDismissDialog>
     </section>
   );

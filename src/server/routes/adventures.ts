@@ -159,6 +159,7 @@ export function registerAdventureAndCreatureRoutes(
           source_template_id: string | null;
           current_tick: number;
           clock_scale: AdventureSummary['clockScale'];
+          is_custom_clock_step?: number;
           seconds_per_step: number;
           created_at: string;
         }
@@ -1005,7 +1006,7 @@ export function registerAdventureAndCreatureRoutes(
         status: adv.status,
         sourceTemplateId: adv.source_template_id,
         currentTick: Number(adv.current_tick),
-        clockScale: adv.clock_scale,
+        clockScale: Number(adv.is_custom_clock_step ?? 0) ? 'custom' : adv.clock_scale,
         secondsPerStep: Number(adv.seconds_per_step),
         creaturesCount: creatures.length,
         itemsCount: items.length,
@@ -2121,6 +2122,83 @@ export function registerAdventureAndCreatureRoutes(
       adventureId: adv.id,
       scopes: ['workspace', 'stage3'],
     });
+    return { ok: true };
+  });
+
+  // Delete Creature Sheet Completely (Cleans up items, tokens, links, effects & memories!)
+  app.delete('/api/creatures/:creatureId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const creatureId = String((req.params as { creatureId: string }).creatureId);
+    const creature = db.sqlite
+      .prepare('SELECT * FROM creatures WHERE id = ?')
+      .get(creatureId) as Record<string, unknown> | undefined;
+    if (!creature) return reply.code(404).send({ error: 'Ficha não encontrada.' });
+
+    const adv = getAdventureContext(String(creature.adventure_id));
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    const isOwner = String(creature.owner_user_id ?? '') === user.id;
+
+    if (!isGm && !isOwner) {
+      return reply
+        .code(403)
+        .send({ error: 'Apenas o Mestre ou o dono da ficha pode excluí-la permanentemente.' });
+    }
+
+    db.runTransaction(() => {
+      // Delete items carried by this creature BEFORE deleting creature so `items` CHECK constraint never fails!
+      db.sqlite
+        .prepare("DELETE FROM active_effects WHERE target_type = 'item' AND target_id IN (SELECT id FROM items WHERE container_creature_id = ?)")
+        .run(creatureId);
+      db.sqlite
+        .prepare('DELETE FROM items WHERE container_creature_id = ?')
+        .run(creatureId);
+      db.sqlite
+        .prepare("DELETE FROM active_effects WHERE target_type = 'creature' AND target_id = ?")
+        .run(creatureId);
+      db.sqlite
+        .prepare("DELETE FROM entity_visibility_grants WHERE entity_type = 'creature' AND entity_id = ?")
+        .run(creatureId);
+      db.sqlite.prepare('DELETE FROM creatures WHERE id = ?').run(creatureId);
+    });
+
+    io.to(`adventure:${adv.id}`).emit('adventure:sync', {
+      adventureId: adv.id,
+      scopes: ['workspace', 'stage2', 'stage3'],
+    });
+    io.emit('campaigns:changed', { campaignId: adv.campaign_id });
+    return { ok: true };
+  });
+
+  // Delete Adventure Completely
+  app.delete('/api/adventures/:adventureId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const adventureId = String((req.params as { adventureId: string }).adventureId);
+    const adv = getAdventureContext(adventureId);
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+
+    const camp = db.sqlite
+      .prepare('SELECT owner_id FROM campaigns WHERE id = ?')
+      .get(adv.campaign_id) as { owner_id: string } | undefined;
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    const isOwner = camp?.owner_id === user.id;
+
+    if (!isGm && !isOwner && user.platformRole === 'user') {
+      return reply
+        .code(403)
+        .send({ error: 'Apenas o Mestre ou o Dono da campanha pode excluir aventuras.' });
+    }
+
+    db.runTransaction(() => {
+      db.sqlite.prepare('DELETE FROM items WHERE adventure_id = ?').run(adventureId);
+      db.sqlite.prepare('DELETE FROM adventures WHERE id = ?').run(adventureId);
+    });
+
+    io.emit('campaigns:changed', { campaignId: adv.campaign_id });
     return { ok: true };
   });
 }

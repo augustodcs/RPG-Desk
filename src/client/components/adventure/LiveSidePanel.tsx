@@ -697,22 +697,43 @@ export function LiveSidePanel({
                       {ca.diceFormula} • {CATEGORY_LABELS[ca.actionCategory]}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void executeQuickRoll(
-                        'digital',
-                        ca.diceFormula,
-                        ca.name,
-                        ca.actionCategory,
-                        ca.randomTable
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-lg font-bold cursor-pointer shrink-0"
-                    style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
-                  >
-                    Rolar
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void executeQuickRoll(
+                          'digital',
+                          ca.diceFormula,
+                          ca.name,
+                          ca.actionCategory,
+                          ca.randomTable
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg font-bold cursor-pointer"
+                      style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+                    >
+                      Rolar
+                    </button>
+                    {(isGm || ca.createdBy === currentUserId) && (
+                      <button
+                        type="button"
+                        aria-label={`Excluir ação salva ${ca.name}`}
+                        onClick={() =>
+                          void apiFetch(`/api/actions/${ca.id}`, { method: 'DELETE' }).then(() =>
+                            onRefresh()
+                          )
+                        }
+                        className="p-1.5 rounded-lg border cursor-pointer"
+                        style={{
+                          background: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--status-err)',
+                        }}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -805,6 +826,29 @@ export function LiveSidePanel({
               <Plus size={14} aria-hidden="true" />
               <span>Nova</span>
             </button>
+
+            {isGm && currentInteraction && (
+              <button
+                type="button"
+                aria-label={`Excluir conversa ${currentInteraction.title}`}
+                onClick={() =>
+                  void apiFetch(`/api/interactions/${currentInteraction.id}`, {
+                    method: 'DELETE',
+                  }).then(() => {
+                    setActiveInteractionId(null);
+                    return onRefresh();
+                  })
+                }
+                className="p-1.5 rounded-xl border cursor-pointer shrink-0"
+                style={{
+                  background: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--status-err)',
+                }}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {currentInteraction ? (

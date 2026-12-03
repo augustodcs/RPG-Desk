@@ -9,6 +9,7 @@ import { rollUniformDie } from '../../shared/engine/dice.js';
 import {
   carveOpeningInCollinearWalls,
   computeVisibilityGrid,
+  defaultWallMaxHp,
   defaultWallMovementPenaltyMeters,
   getOccupiedGridCells,
   isMacroPointRevealed,
@@ -37,7 +38,9 @@ import type {
   GridStyleConfig,
   MacroRevealShape,
   MapCellOverrideRecord,
+  MapLightShape,
   MapLightSourceRecord,
+  MapLightType,
   MapPinType,
   MapPinViewRecord,
   MapRecord,
@@ -347,6 +350,18 @@ export function registerMapsAndCombatRoutes(
         w.movement_penalty_meters !== null && w.movement_penalty_meters !== undefined
           ? Number(w.movement_penalty_meters)
           : defaultWallMovementPenaltyMeters(wallKind);
+      const defMaxHp = defaultWallMaxHp(wallKind);
+      const hpMax = Math.max(
+        1,
+        w.hp_max !== null && w.hp_max !== undefined ? Number(w.hp_max) : defMaxHp
+      );
+      const hpCurrent = Math.max(
+        0,
+        Math.min(
+          hpMax,
+          w.hp_current !== null && w.hp_current !== undefined ? Number(w.hp_current) : hpMax
+        )
+      );
       return {
         id: String(w.id),
         mapId,
@@ -359,6 +374,11 @@ export function registerMapsAndCombatRoutes(
         blocksMovement: Boolean(w.blocks_movement),
         isDoor: isDoor || wallKind === 'door',
         isOpen: Boolean(w.is_open),
+        isLocked: Boolean(w.is_locked),
+        lockDc:
+          w.lock_dc !== null && w.lock_dc !== undefined ? Number(w.lock_dc) : null,
+        hpCurrent,
+        hpMax,
         movementPenaltyMeters: Number.isFinite(rawPen) ? rawPen : defaultWallMovementPenaltyMeters(wallKind),
       };
     });
@@ -538,32 +558,64 @@ export function registerMapsAndCombatRoutes(
       .all(mapId) as Array<Record<string, unknown>>;
 
     const tokenById = new Map(tokens.map((t) => [t.id, t]));
+    const mapVehicleById = new Map(mapVehicles.map((mv) => [mv.id, mv]));
     const lights: MapLightSourceRecord[] = lightRows.map((lr) => {
       const attachedTok = lr.attached_token_id
         ? tokenById.get(String(lr.attached_token_id))
         : undefined;
-      const half = attachedTok
+      const attachedVeh = lr.attached_vehicle_id
+        ? mapVehicleById.get(String(lr.attached_vehicle_id))
+        : undefined;
+      const tokHalf = attachedTok
         ? attachedTok.sizeFootprint < 1
           ? 0.25
           : attachedTok.sizeFootprint / 2
         : 0;
+      const vehHalf = attachedVeh ? attachedVeh.sizeFootprint / 2 : 0;
+
+      const rawShape = String(lr.shape ?? 'radial');
+      const shape: MapLightShape =
+        rawShape === 'cone' || rawShape === 'beam' ? rawShape : 'radial';
+      const rawType = String(lr.light_type ?? 'torch');
+      const lightType: MapLightType = [
+        'torch',
+        'oil_lamp',
+        'lantern_bullseye',
+        'headlight',
+        'spotlight',
+        'beam',
+        'candle',
+        'custom',
+      ].includes(rawType)
+        ? (rawType as MapLightType)
+        : 'torch';
 
       return {
         id: String(lr.id),
         mapId,
         attachedTokenId: lr.attached_token_id ? String(lr.attached_token_id) : null,
+        attachedVehicleId: lr.attached_vehicle_id ? String(lr.attached_vehicle_id) : null,
         attachedItemId: lr.attached_item_id ? String(lr.attached_item_id) : null,
         label: String(lr.label ?? 'Fonte de Luz'),
+        lightType,
+        shape,
+        directionDeg: Number(lr.direction_deg ?? 0),
+        coneAngleDeg: Number(lr.cone_angle_deg ?? (shape === 'cone' ? 60 : 360)),
+        beamWidthCells: Number(lr.beam_width_cells ?? 1.2),
         xCell: attachedTok
-          ? attachedTok.xCell + half
-          : lr.x_cell !== null
-            ? Number(lr.x_cell)
-            : null,
+          ? attachedTok.xCell + tokHalf
+          : attachedVeh
+            ? attachedVeh.xCell + vehHalf
+            : lr.x_cell !== null
+              ? Number(lr.x_cell)
+              : null,
         yCell: attachedTok
-          ? attachedTok.yCell + half
-          : lr.y_cell !== null
-            ? Number(lr.y_cell)
-            : null,
+          ? attachedTok.yCell + tokHalf
+          : attachedVeh
+            ? attachedVeh.yCell + vehHalf
+            : lr.y_cell !== null
+              ? Number(lr.y_cell)
+              : null,
         brightRadiusCells: Number(lr.bright_radius_cells),
         dimRadiusCells: Number(lr.dim_radius_cells),
         color: String(lr.color ?? '#fbbf24'),
@@ -581,6 +633,10 @@ export function registerMapsAndCombatRoutes(
           yCell: l.yCell,
           brightRadiusCells: l.brightRadiusCells,
           dimRadiusCells: l.dimRadiusCells,
+          shape: l.shape,
+          directionDeg: l.directionDeg,
+          coneAngleDeg: l.coneAngleDeg,
+          beamWidthCells: l.beamWidthCells,
         });
       }
     }
@@ -1249,8 +1305,19 @@ export function registerMapsAndCombatRoutes(
       return reply.code(403).send({ error: 'Apenas o Mestre remove mapas.' });
     }
 
-    db.sqlite.prepare('DELETE FROM maps WHERE id = ?').run(mapId);
-    emitAdventureSync(adv.id);
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare("UPDATE map_pins SET map_id = NULL WHERE map_id = ? AND pin_type = 'loot_container'")
+        .run(mapId);
+      db.sqlite
+        .prepare('UPDATE map_pins SET linked_map_id = NULL WHERE linked_map_id = ?')
+        .run(mapId);
+      db.sqlite
+        .prepare("DELETE FROM map_pins WHERE map_id = ? AND pin_type != 'loot_container'")
+        .run(mapId);
+      db.sqlite.prepare('DELETE FROM maps WHERE id = ?').run(mapId);
+    });
+    emitAdventureSync(adv.id, ['workspace', 'stage3']);
     return { ok: true };
   });
 
@@ -1572,7 +1639,10 @@ export function registerMapsAndCombatRoutes(
       return reply.code(403).send({ error: 'Apenas o Mestre remove pinos.' });
     }
 
-    db.sqlite.prepare('DELETE FROM map_pins WHERE id = ?').run(pinId);
+    db.runTransaction(() => {
+      db.sqlite.prepare('DELETE FROM items WHERE container_pin_id = ?').run(pinId);
+      db.sqlite.prepare('DELETE FROM map_pins WHERE id = ?').run(pinId);
+    });
     emitAdventureSync(adv.id, ['workspace', 'stage3']);
     return { ok: true };
   });
@@ -1719,6 +1789,10 @@ export function registerMapsAndCombatRoutes(
       blocksMovement: z.boolean().optional(),
       isDoor: z.boolean().optional(),
       isOpen: z.boolean().default(false),
+      isLocked: z.boolean().default(false),
+      lockDc: z.number().int().min(1).max(100).nullable().optional(),
+      hpCurrent: z.number().int().min(0).max(10000).optional(),
+      hpMax: z.number().int().min(1).max(10000).optional(),
       movementPenaltyMeters: z.number().min(0).max(60).optional(),
     });
     const parsed = schema.safeParse(req.body);
@@ -1735,6 +1809,12 @@ export function registerMapsAndCombatRoutes(
     const isDoor = resolvedKind === 'door';
     const movementPenaltyMeters =
       d.movementPenaltyMeters ?? defaultWallMovementPenaltyMeters(resolvedKind);
+    const hpMax = d.hpMax ?? defaultWallMaxHp(resolvedKind);
+    const hpCurrent = Math.max(0, Math.min(hpMax, d.hpCurrent ?? hpMax));
+    const isLocked =
+      (resolvedKind === 'door' || resolvedKind === 'window') && d.isLocked;
+    const lockDc =
+      resolvedKind === 'door' || resolvedKind === 'window' ? (d.lockDc ?? null) : null;
     const wallId = crypto.randomUUID();
 
     let finalX1 = d.x1;
@@ -1753,6 +1833,8 @@ export function registerMapsAndCombatRoutes(
         const existingWalls = existingRows.map((w) => {
           const wDoor = Boolean(w.is_door);
           const wKind = (w.wall_kind ? String(w.wall_kind) : wDoor ? 'door' : 'wall') as MapWallKind;
+          const defMax = defaultWallMaxHp(wKind);
+          const wHpMax = Math.max(1, Number(w.hp_max ?? defMax));
           return {
             id: String(w.id),
             wallKind: wKind,
@@ -1764,6 +1846,10 @@ export function registerMapsAndCombatRoutes(
             blocksMovement: Boolean(w.blocks_movement),
             isDoor: wDoor || wKind === 'door',
             isOpen: Boolean(w.is_open),
+            isLocked: Boolean(w.is_locked),
+            lockDc: w.lock_dc !== null && w.lock_dc !== undefined ? Number(w.lock_dc) : null,
+            hpCurrent: Math.max(0, Math.min(wHpMax, Number(w.hp_current ?? wHpMax))),
+            hpMax: wHpMax,
             movementPenaltyMeters:
               w.movement_penalty_meters !== null && w.movement_penalty_meters !== undefined
                 ? Number(w.movement_penalty_meters)
@@ -1798,13 +1884,16 @@ export function registerMapsAndCombatRoutes(
 
           const insSegStmt = db.sqlite.prepare(
             `INSERT INTO map_walls (
-              id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open, movement_penalty_meters
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement,
+              is_door, is_open, is_locked, lock_dc, hp_current, hp_max, movement_penalty_meters
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
           for (const seg of carved.replacementSegments) {
             const subId = crypto.randomUUID();
             createdSubWallIds.push(subId);
             const srcKind = seg.sourceWall.wallKind ?? 'wall';
+            const srcMaxHp = seg.sourceWall.hpMax ?? defaultWallMaxHp(srcKind);
+            const srcCurHp = seg.sourceWall.hpCurrent ?? srcMaxHp;
             insSegStmt.run(
               subId,
               mapId,
@@ -1817,6 +1906,10 @@ export function registerMapsAndCombatRoutes(
               seg.sourceWall.blocksMovement ? 1 : 0,
               seg.sourceWall.isDoor ? 1 : 0,
               seg.sourceWall.isOpen ? 1 : 0,
+              0,
+              null,
+              srcCurHp,
+              srcMaxHp,
               seg.sourceWall.movementPenaltyMeters ?? defaultWallMovementPenaltyMeters(srcKind)
             );
           }
@@ -1826,8 +1919,9 @@ export function registerMapsAndCombatRoutes(
       db.sqlite
         .prepare(
           `INSERT INTO map_walls (
-            id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open, movement_penalty_meters
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement,
+            is_door, is_open, is_locked, lock_dc, hp_current, hp_max, movement_penalty_meters
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           wallId,
@@ -1840,7 +1934,11 @@ export function registerMapsAndCombatRoutes(
           blocksLight ? 1 : 0,
           blocksMovement ? 1 : 0,
           isDoor ? 1 : 0,
-          d.isOpen ? 1 : 0,
+          isLocked ? 0 : d.isOpen ? 1 : 0,
+          isLocked ? 1 : 0,
+          lockDc,
+          hpCurrent,
+          hpMax,
           movementPenaltyMeters
         );
     });
@@ -1880,6 +1978,10 @@ export function registerMapsAndCombatRoutes(
       blocksLight: z.boolean().optional(),
       blocksMovement: z.boolean().optional(),
       isOpen: z.boolean().default(false),
+      isLocked: z.boolean().default(false),
+      lockDc: z.number().int().min(1).max(100).nullable().optional(),
+      hpCurrent: z.number().int().min(0).max(10000).optional(),
+      hpMax: z.number().int().min(1).max(10000).optional(),
       movementPenaltyMeters: z.number().min(0).max(60).optional(),
     });
     const schema = z.object({
@@ -1891,8 +1993,9 @@ export function registerMapsAndCombatRoutes(
     const wallIds: string[] = [];
     const insStmt = db.sqlite.prepare(
       `INSERT INTO map_walls (
-        id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement, is_door, is_open, movement_penalty_meters
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        id, map_id, wall_kind, x1, y1, x2, y2, blocks_light, blocks_movement,
+        is_door, is_open, is_locked, lock_dc, hp_current, hp_max, movement_penalty_meters
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     db.runTransaction(() => {
@@ -1904,6 +2007,10 @@ export function registerMapsAndCombatRoutes(
         const bMove = seg.blocksMovement ?? seg.wallKind !== 'passable_wall';
         const pen =
           seg.movementPenaltyMeters ?? defaultWallMovementPenaltyMeters(seg.wallKind);
+        const hpMax = seg.hpMax ?? defaultWallMaxHp(seg.wallKind);
+        const hpCurrent = Math.max(0, Math.min(hpMax, seg.hpCurrent ?? hpMax));
+        const isLocked =
+          (seg.wallKind === 'door' || seg.wallKind === 'window') && seg.isLocked;
         insStmt.run(
           wid,
           mapId,
@@ -1915,7 +2022,11 @@ export function registerMapsAndCombatRoutes(
           bLight ? 1 : 0,
           bMove ? 1 : 0,
           seg.wallKind === 'door' ? 1 : 0,
-          seg.isOpen ? 1 : 0,
+          isLocked ? 0 : seg.isOpen ? 1 : 0,
+          isLocked ? 1 : 0,
+          seg.lockDc ?? null,
+          hpCurrent,
+          hpMax,
           pen
         );
         wallIds.push(wid);
@@ -1944,14 +2055,17 @@ export function registerMapsAndCombatRoutes(
 
     const adv = getAdventureRow(String(mapRow.adventure_id));
     if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const myRole = getCampaignMemberRole(db, adv.campaign_id, user.id);
+    if (!myRole) return reply.code(403).send({ error: 'Sem acesso a esta aventura.' });
     const isGm = isCampaignGm(db, adv.campaign_id, user.id);
-
-    if (!isGm) {
-      return reply.code(403).send({ error: 'Apenas o Mestre abre/fecha ou altera esta porta.' });
-    }
 
     const schema = z.object({
       isOpen: z.boolean().optional(),
+      isLocked: z.boolean().optional(),
+      lockDc: z.number().int().min(1).max(100).nullable().optional(),
+      hpCurrent: z.number().int().min(0).max(10000).optional(),
+      hpMax: z.number().int().min(1).max(10000).optional(),
+      hpDelta: z.number().int().min(-10000).max(10000).optional(),
       blocksLight: z.boolean().optional(),
       blocksMovement: z.boolean().optional(),
       movementPenaltyMeters: z.number().min(0).max(60).optional(),
@@ -1960,14 +2074,91 @@ export function registerMapsAndCombatRoutes(
     if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
 
     const d = parsed.data;
+    const rawKind = wallRow.wall_kind
+      ? String(wallRow.wall_kind)
+      : Boolean(wallRow.is_door)
+        ? 'door'
+        : 'wall';
+    const wKind = (
+      ['wall', 'passable_wall', 'door', 'window'].includes(rawKind) ? rawKind : 'wall'
+    ) as MapWallKind;
+    const curHpMax = Math.max(1, Number(wallRow.hp_max ?? defaultWallMaxHp(wKind)));
+    const curHpCurrent = Math.max(0, Math.min(curHpMax, Number(wallRow.hp_current ?? curHpMax)));
+    const curLocked = Boolean(wallRow.is_locked);
+
+    if (!isGm) {
+      // Non-GM players can open/close unlocked (or shattered) doors/windows!
+      if (wKind !== 'door' && wKind !== 'window') {
+        return reply.code(403).send({ error: 'Apenas o Mestre altera paredes e cercas.' });
+      }
+      const wantsGmOnlyFields =
+        d.isLocked !== undefined ||
+        d.lockDc !== undefined ||
+        d.hpCurrent !== undefined ||
+        d.hpMax !== undefined ||
+        d.hpDelta !== undefined ||
+        d.blocksLight !== undefined ||
+        d.blocksMovement !== undefined ||
+        d.movementPenaltyMeters !== undefined;
+      if (wantsGmOnlyFields || d.isOpen === undefined) {
+        return reply
+          .code(403)
+          .send({ error: 'Apenas o Mestre tranca/destranca ou aplica dano estrutural direto.' });
+      }
+      if (curLocked && curHpCurrent > 0 && d.isOpen) {
+        const dcHint =
+          wallRow.lock_dc !== null && wallRow.lock_dc !== undefined
+            ? ` (CD ${Number(wallRow.lock_dc)})`
+            : '';
+        return reply.code(409).send({
+          error: `Esta ${wKind === 'window' ? 'janela' : 'porta'} está trancada${dcHint}! É necessário destrancá-la ou arrombá-la.`,
+        });
+      }
+
+      db.sqlite
+        .prepare('UPDATE map_walls SET is_open = ? WHERE id = ?')
+        .run(d.isOpen ? 1 : 0, wallId);
+      syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
+      emitAdventureSync(adv.id);
+      return { ok: true, hpCurrent: curHpCurrent, hpMax: curHpMax, isLocked: curLocked };
+    }
+
+    const nextHpMax = d.hpMax ?? curHpMax;
+    const rawNextHp =
+      d.hpCurrent !== undefined
+        ? d.hpCurrent
+        : d.hpDelta !== undefined
+          ? curHpCurrent + d.hpDelta
+          : curHpCurrent;
+    const nextHpCurrent = Math.max(0, Math.min(nextHpMax, rawNextHp));
+    const nextLocked = d.isLocked === undefined ? curLocked : d.isLocked;
+    // Locking a door/window automatically closes it unless explicitly overridden
+    const nextOpen =
+      d.isOpen !== undefined
+        ? d.isOpen
+        : d.isLocked === true
+          ? false
+          : Boolean(wallRow.is_open);
+    const nextLockDc =
+      d.lockDc === undefined
+        ? wallRow.lock_dc !== null && wallRow.lock_dc !== undefined
+          ? Number(wallRow.lock_dc)
+          : null
+        : d.lockDc;
+
     db.sqlite
       .prepare(
         `UPDATE map_walls
-         SET is_open = ?, blocks_light = ?, blocks_movement = ?, movement_penalty_meters = ?
+         SET is_open = ?, is_locked = ?, lock_dc = ?, hp_current = ?, hp_max = ?,
+             blocks_light = ?, blocks_movement = ?, movement_penalty_meters = ?
          WHERE id = ?`
       )
       .run(
-        d.isOpen === undefined ? Number(wallRow.is_open) : d.isOpen ? 1 : 0,
+        nextOpen ? 1 : 0,
+        nextLocked ? 1 : 0,
+        nextLockDc,
+        nextHpCurrent,
+        nextHpMax,
         d.blocksLight === undefined ? Number(wallRow.blocks_light) : d.blocksLight ? 1 : 0,
         d.blocksMovement === undefined ? Number(wallRow.blocks_movement) : d.blocksMovement ? 1 : 0,
         d.movementPenaltyMeters === undefined
@@ -1976,10 +2167,10 @@ export function registerMapsAndCombatRoutes(
         wallId
       );
 
-    // Opening a door immediately reveals newly illuminated rooms & updates spatial memory!
+    // Opening or shattering a structure immediately reveals newly illuminated rooms & updates spatial memory!
     syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
-    return { ok: true };
+    return { ok: true, hpCurrent: nextHpCurrent, hpMax: nextHpMax, isLocked: nextLocked };
   });
 
   app.delete('/api/walls/:wallId', async (req, reply) => {
@@ -2724,21 +2915,29 @@ export function registerMapsAndCombatRoutes(
 
     const mapVehicleId = String((req.params as { mapVehicleId: string }).mapVehicleId);
     const mvRow = db.sqlite
-      .prepare('SELECT map_id FROM map_vehicles WHERE id = ?')
-      .get(mapVehicleId) as { map_id: string } | undefined;
+      .prepare(
+        `SELECT mv.map_id, v.helm_user_id
+         FROM map_vehicles mv
+         JOIN vehicles v ON v.id = mv.vehicle_id
+         WHERE mv.id = ?`
+      )
+      .get(mapVehicleId) as { map_id: string; helm_user_id: string | null } | undefined;
     if (!mvRow) return reply.code(404).send({ error: 'Veículo não encontrado no mapa.' });
 
     const mapRow = db.sqlite
-      .prepare('SELECT adventure_id FROM maps WHERE id = ?')
-      .get(mvRow.map_id) as { adventure_id: string } | undefined;
+      .prepare('SELECT * FROM maps WHERE id = ?')
+      .get(mvRow.map_id) as Record<string, unknown> | undefined;
     if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
 
-    const adv = getAdventureRow(mapRow.adventure_id);
-    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
-      return reply.code(403).send({ error: 'Apenas o Mestre remove veículos do mapa.' });
+    const adv = getAdventureRow(String(mapRow.adventure_id));
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    if (!isGm && mvRow.helm_user_id !== user.id) {
+      return reply.code(403).send({ error: 'Apenas o Mestre ou o condutor remove veículos do mapa.' });
     }
 
     db.sqlite.prepare('DELETE FROM map_vehicles WHERE id = ?').run(mapVehicleId);
+    syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
     return { ok: true };
   });
@@ -2864,8 +3063,15 @@ export function registerMapsAndCombatRoutes(
 
     const tokenId = String((req.params as { tokenId: string }).tokenId);
     const tokRow = db.sqlite
-      .prepare('SELECT map_id FROM map_tokens WHERE id = ?')
-      .get(tokenId) as { map_id: string } | undefined;
+      .prepare(
+        `SELECT t.map_id, c.owner_user_id, c.controller_user_id
+         FROM map_tokens t
+         JOIN creatures c ON c.id = t.creature_id
+         WHERE t.id = ?`
+      )
+      .get(tokenId) as
+      | { map_id: string; owner_user_id: string | null; controller_user_id: string | null }
+      | undefined;
     if (!tokRow) return reply.code(404).send({ error: 'Token não encontrado.' });
 
     const mapRow = db.sqlite
@@ -2874,11 +3080,18 @@ export function registerMapsAndCombatRoutes(
     if (!mapRow) return reply.code(404).send({ error: 'Mapa não encontrado.' });
 
     const adv = getAdventureRow(String(mapRow.adventure_id));
-    if (!adv || !isCampaignGm(db, adv.campaign_id, user.id)) {
-      return reply.code(403).send({ error: 'Apenas o Mestre remove tokens do mapa.' });
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    const isController =
+      tokRow.owner_user_id === user.id || tokRow.controller_user_id === user.id;
+    if (!isGm && !isController) {
+      return reply
+        .code(403)
+        .send({ error: 'Apenas o Mestre ou o controlador da ficha remove este token do mapa.' });
     }
 
     db.sqlite.prepare('DELETE FROM map_tokens WHERE id = ?').run(tokenId);
+    syncTacticalMapExploredCells(mapRow, adv.campaign_id, adv.id);
     emitAdventureSync(adv.id);
     return { ok: true };
   });
@@ -2903,7 +3116,24 @@ export function registerMapsAndCombatRoutes(
 
     const schema = z.object({
       label: z.string().trim().min(1).max(80).default('Braseiro / Luz'),
+      lightType: z
+        .enum([
+          'torch',
+          'oil_lamp',
+          'lantern_bullseye',
+          'headlight',
+          'spotlight',
+          'beam',
+          'candle',
+          'custom',
+        ])
+        .default('torch'),
+      shape: z.enum(['radial', 'cone', 'beam']).default('radial'),
+      directionDeg: z.number().min(-720).max(720).default(0),
+      coneAngleDeg: z.number().min(5).max(360).default(60),
+      beamWidthCells: z.number().min(0.25).max(16).default(1.2),
       attachedTokenId: z.string().uuid().nullable().optional(),
+      attachedVehicleId: z.string().uuid().nullable().optional(),
       attachedItemId: z.string().uuid().nullable().optional(),
       xCell: z.number().min(-50).max(500).nullable().optional(),
       yCell: z.number().min(-50).max(500).nullable().optional(),
@@ -2919,6 +3149,7 @@ export function registerMapsAndCombatRoutes(
     const lightId = crypto.randomUUID();
     const curTick = Number(adv.current_tick ?? 0);
     let effectId: string | null = null;
+    const resolvedConeAngle = d.shape === 'radial' ? 360 : d.coneAngleDeg;
 
     db.runTransaction(() => {
       if (d.durationSeconds) {
@@ -2944,16 +3175,23 @@ export function registerMapsAndCombatRoutes(
       db.sqlite
         .prepare(
           `INSERT INTO map_light_sources (
-            id, map_id, attached_token_id, attached_item_id, label,
+            id, map_id, attached_token_id, attached_vehicle_id, attached_item_id, label,
+            light_type, shape, direction_deg, cone_angle_deg, beam_width_cells,
             x_cell, y_cell, bright_radius_cells, dim_radius_cells, color, effect_id, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
         )
         .run(
           lightId,
           mapId,
           d.attachedTokenId ?? null,
+          d.attachedVehicleId ?? null,
           d.attachedItemId ?? null,
           d.label,
+          d.lightType,
+          d.shape,
+          ((d.directionDeg % 360) + 360) % 360,
+          resolvedConeAngle,
+          d.beamWidthCells,
           d.xCell ?? null,
           d.yCell ?? null,
           d.brightRadiusCells,
@@ -2992,9 +3230,29 @@ export function registerMapsAndCombatRoutes(
     }
 
     const schema = z.object({
+      label: z.string().trim().min(1).max(80).optional(),
+      lightType: z
+        .enum([
+          'torch',
+          'oil_lamp',
+          'lantern_bullseye',
+          'headlight',
+          'spotlight',
+          'beam',
+          'candle',
+          'custom',
+        ])
+        .optional(),
+      shape: z.enum(['radial', 'cone', 'beam']).optional(),
+      directionDeg: z.number().min(-720).max(720).optional(),
+      coneAngleDeg: z.number().min(5).max(360).optional(),
+      beamWidthCells: z.number().min(0.25).max(16).optional(),
+      attachedTokenId: z.string().uuid().nullable().optional(),
+      attachedVehicleId: z.string().uuid().nullable().optional(),
+      color: z.string().trim().max(24).optional(),
       isActive: z.boolean().optional(),
-      xCell: z.number().min(0).max(300).optional(),
-      yCell: z.number().min(0).max(300).optional(),
+      xCell: z.number().min(-50).max(500).nullable().optional(),
+      yCell: z.number().min(-50).max(500).nullable().optional(),
       brightRadiusCells: z.number().min(0.5).max(60).optional(),
       dimRadiusCells: z.number().min(0.5).max(80).optional(),
     });
@@ -3002,18 +3260,45 @@ export function registerMapsAndCombatRoutes(
     if (!parsed.success) return reply.code(400).send({ error: 'Dados inválidos.' });
 
     const d = parsed.data;
+    const nextShape = d.shape ?? String(lightRow.shape ?? 'radial');
+    const nextBright = d.brightRadiusCells ?? Number(lightRow.bright_radius_cells);
+    const nextDim = Math.max(nextBright, d.dimRadiusCells ?? Number(lightRow.dim_radius_cells));
+    const nextDirection =
+      d.directionDeg === undefined
+        ? Number(lightRow.direction_deg ?? 0)
+        : ((d.directionDeg % 360) + 360) % 360;
+    const nextConeAngle =
+      nextShape === 'radial'
+        ? 360
+        : d.coneAngleDeg ?? Number(lightRow.cone_angle_deg ?? 60);
+
     db.sqlite
       .prepare(
         `UPDATE map_light_sources
-         SET is_active = ?, x_cell = ?, y_cell = ?, bright_radius_cells = ?, dim_radius_cells = ?
+         SET label = ?, light_type = ?, shape = ?, direction_deg = ?, cone_angle_deg = ?, beam_width_cells = ?,
+             attached_token_id = ?, attached_vehicle_id = ?, color = ?,
+             is_active = ?, x_cell = ?, y_cell = ?, bright_radius_cells = ?, dim_radius_cells = ?
          WHERE id = ?`
       )
       .run(
+        d.label ?? String(lightRow.label ?? 'Fonte de Luz'),
+        d.lightType ?? String(lightRow.light_type ?? 'torch'),
+        nextShape,
+        nextDirection,
+        nextConeAngle,
+        d.beamWidthCells ?? Number(lightRow.beam_width_cells ?? 1.2),
+        d.attachedTokenId === undefined
+          ? (lightRow.attached_token_id as string | null)
+          : d.attachedTokenId,
+        d.attachedVehicleId === undefined
+          ? (lightRow.attached_vehicle_id as string | null)
+          : d.attachedVehicleId,
+        d.color ?? String(lightRow.color ?? '#fbbf24'),
         d.isActive === undefined ? Number(lightRow.is_active) : d.isActive ? 1 : 0,
         d.xCell === undefined ? (lightRow.x_cell as number | null) : d.xCell,
         d.yCell === undefined ? (lightRow.y_cell as number | null) : d.yCell,
-        d.brightRadiusCells ?? Number(lightRow.bright_radius_cells),
-        d.dimRadiusCells ?? Number(lightRow.dim_radius_cells),
+        nextBright,
+        nextDim,
         lightId
       );
 

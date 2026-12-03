@@ -6,6 +6,7 @@ export const CLOCK_SCALE_SECONDS: Record<ClockScale, number> = {
   exploration_minutes: 600,
   social_hours: 3600,
   travel_days: 86400,
+  custom: 300,
 };
 
 export const CLOCK_SCALE_LABELS: Record<ClockScale, string> = {
@@ -13,7 +14,28 @@ export const CLOCK_SCALE_LABELS: Record<ClockScale, string> = {
   exploration_minutes: 'Masmorra (10 min)',
   social_hours: 'Cidade / Social (1h)',
   travel_days: 'Viagem (1 dia)',
+  custom: 'Personalizado',
 };
+
+export function formatClockStepDuration(secondsPerStep: number): string {
+  const s = Math.max(1, Math.round(secondsPerStep));
+  if (s % 86400 === 0) {
+    const d = s / 86400;
+    return d === 1 ? '1 dia' : `${d} dias`;
+  }
+  if (s % 3600 === 0) {
+    return `${s / 3600}h`;
+  }
+  if (s % 60 === 0) {
+    return `${s / 60} min`;
+  }
+  if (s > 60) {
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}m ${rem}s`;
+  }
+  return `${s}s`;
+}
 
 /**
  * Formats canonical `current_tick` (in-game seconds elapsed from start of adventure)

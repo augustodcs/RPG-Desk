@@ -57,9 +57,17 @@ export function registerClockWeatherMemoriesRoutes(
           name: string;
           current_tick: number;
           clock_scale: ClockScale;
+          is_custom_clock_step?: number;
           seconds_per_step: number;
         }
       | undefined;
+  }
+
+  function resolveAdventureClockScale(adv: {
+    clock_scale: ClockScale;
+    is_custom_clock_step?: number;
+  }): ClockScale {
+    return Number(adv.is_custom_clock_step ?? 0) ? 'custom' : adv.clock_scale;
   }
 
   function getLiveSessionId(adventureId: string): string | null {
@@ -717,18 +725,28 @@ export function registerClockWeatherMemoriesRoutes(
         'exploration_minutes',
         'social_hours',
         'travel_days',
+        'custom',
       ]),
-      secondsPerStep: z.number().int().min(1).max(604800).optional(),
+      secondsPerStep: z.number().int().min(1).max(31536000).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Escala inválida.' });
 
+    const isCustom = parsed.data.clockScale === 'custom';
     const secs =
-      parsed.data.secondsPerStep ?? CLOCK_SCALE_SECONDS[parsed.data.clockScale];
+      parsed.data.secondsPerStep ??
+      (isCustom
+        ? Math.max(1, Number(adv.seconds_per_step ?? 300))
+        : CLOCK_SCALE_SECONDS[parsed.data.clockScale]);
+
+    // Respect Migration 001 CHECK constraint on `adventures.clock_scale` while persisting `is_custom_clock_step`!
+    const storedScale = isCustom ? 'exploration_minutes' : parsed.data.clockScale;
 
     db.sqlite
-      .prepare('UPDATE adventures SET clock_scale = ?, seconds_per_step = ? WHERE id = ?')
-      .run(parsed.data.clockScale, secs, adventureId);
+      .prepare(
+        'UPDATE adventures SET clock_scale = ?, is_custom_clock_step = ?, seconds_per_step = ? WHERE id = ?'
+      )
+      .run(storedScale, isCustom ? 1 : 0, secs, adventureId);
 
     emitAdventureSync(adventureId);
     return { ok: true, clockScale: parsed.data.clockScale, secondsPerStep: secs };
@@ -746,13 +764,20 @@ export function registerClockWeatherMemoriesRoutes(
       return reply.code(403).send({ error: 'Apenas o Mestre avança o relógio.' });
     }
 
-    const schema = z.object({ steps: z.number().int().min(1).max(500).default(1) });
+    const schema = z.object({
+      steps: z.number().int().min(1).max(500).default(1),
+      secondsPerStepOverride: z.number().int().min(1).max(31536000).optional(),
+    });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Número de turnos inválido.' });
 
     const steps = parsed.data.steps;
     const fromTick = Number(adv.current_tick ?? 0);
-    const secondsPerStep = Number(adv.seconds_per_step ?? 600);
+    const secondsPerStep =
+      parsed.data.secondsPerStepOverride ?? Number(adv.seconds_per_step ?? 600);
+    const effectiveScale: ClockScale = parsed.data.secondsPerStepOverride
+      ? 'custom'
+      : resolveAdventureClockScale(adv);
     const toTick = fromTick + steps * secondsPerStep;
 
     // 1. Recent events since last confirmed turn summary
@@ -848,7 +873,7 @@ export function registerClockWeatherMemoriesRoutes(
       const fromCompleted = Number(tl.completed_turns ?? 0);
       const totalTurns = Number(tl.total_turns);
       const matchesScale =
-        !tl.bound_clock_scale || String(tl.bound_clock_scale) === adv.clock_scale;
+        !tl.bound_clock_scale || String(tl.bound_clock_scale) === effectiveScale;
       const toCompleted = matchesScale
         ? Math.min(totalTurns, fromCompleted + steps)
         : fromCompleted;
@@ -879,7 +904,7 @@ export function registerClockWeatherMemoriesRoutes(
 
     const preview: ClockAdvancePreviewPayload = {
       stepsAdvanced: steps,
-      clockScale: adv.clock_scale,
+      clockScale: effectiveScale,
       secondsPerStep,
       fromTick,
       toTick,
@@ -907,6 +932,7 @@ export function registerClockWeatherMemoriesRoutes(
 
     const schema = z.object({
       steps: z.number().int().min(1).max(500).default(1),
+      secondsPerStepOverride: z.number().int().min(1).max(31536000).optional(),
       gmNarrativeNote: z.string().trim().max(2000).optional(),
       lockResolutions: z
         .array(
@@ -921,9 +947,13 @@ export function registerClockWeatherMemoriesRoutes(
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Dados de confirmação inválidos.' });
 
-    const { steps, gmNarrativeNote, lockResolutions } = parsed.data;
+    const { steps, secondsPerStepOverride, gmNarrativeNote, lockResolutions } = parsed.data;
     const fromTick = Number(adv.current_tick ?? 0);
-    const toTick = fromTick + steps * Number(adv.seconds_per_step ?? 600);
+    const stepSeconds = secondsPerStepOverride ?? Number(adv.seconds_per_step ?? 600);
+    const effectiveScale: ClockScale = secondsPerStepOverride
+      ? 'custom'
+      : resolveAdventureClockScale(adv);
+    const toTick = fromTick + steps * stepSeconds;
     const liveSessionId = getLiveSessionId(adventureId);
 
     const resolutionById = new Map(lockResolutions.map((r) => [r.lockId, r]));
@@ -1005,7 +1035,7 @@ export function registerClockWeatherMemoriesRoutes(
       for (const lk of activeLocks) {
         const lkId = String(lk.id);
         const matchesScale =
-          !lk.bound_clock_scale || String(lk.bound_clock_scale) === adv.clock_scale;
+          !lk.bound_clock_scale || String(lk.bound_clock_scale) === effectiveScale;
         const total = Number(lk.total_turns);
         const nextCompleted = matchesScale
           ? Math.min(total, Number(lk.completed_turns ?? 0) + steps)
@@ -1118,7 +1148,7 @@ export function registerClockWeatherMemoriesRoutes(
           steps,
           fromTick,
           toTick,
-          adv.clock_scale,
+          effectiveScale,
           JSON.stringify(summaryPayload),
           gmNarrativeNote ?? null,
           user.id
@@ -2130,6 +2160,37 @@ export function registerClockWeatherMemoriesRoutes(
         memoryId
       );
 
+    emitAdventureSync(adv.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/memories/:memoryId', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const memoryId = String((req.params as { memoryId: string }).memoryId);
+    const mem = db.sqlite
+      .prepare(
+        `SELECT m.adventure_id, c.owner_user_id, c.controller_user_id
+         FROM memories m
+         JOIN creatures c ON c.id = m.creature_id
+         WHERE m.id = ?`
+      )
+      .get(memoryId) as
+      | { adventure_id: string; owner_user_id: string | null; controller_user_id: string | null }
+      | undefined;
+    if (!mem) return reply.code(404).send({ error: 'Lembrança não encontrada.' });
+
+    const adv = getAdventureRow(mem.adventure_id);
+    if (!adv) return reply.code(404).send({ error: 'Aventura não encontrada.' });
+    const isGm = isCampaignGm(db, adv.campaign_id, user.id);
+    const isHolder =
+      mem.owner_user_id === user.id || mem.controller_user_id === user.id;
+    if (!isGm && !isHolder) {
+      return reply.code(403).send({ error: 'Sem permissão para excluir esta lembrança.' });
+    }
+
+    db.sqlite.prepare('DELETE FROM memories WHERE id = ?').run(memoryId);
     emitAdventureSync(adv.id);
     return { ok: true };
   });

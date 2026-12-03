@@ -13,9 +13,14 @@ import {
   Plus,
   Smartphone,
   Swords,
+  Trash2,
   Users,
 } from 'lucide-react';
-import { CLOCK_SCALE_LABELS, formatInGameTick } from '@shared/engine/memory.ts';
+import {
+  CLOCK_SCALE_LABELS,
+  formatClockStepDuration,
+  formatInGameTick,
+} from '@shared/engine/memory.ts';
 import type {
   AdventureWorkspacePayload,
   CreatureKind,
@@ -86,9 +91,14 @@ export function AdventureStage1Page() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Turn Conference Modal
+  // Turn Conference Modal & Custom Clock Step Editor
   const [turnConfOpen, setTurnConfOpen] = useState(false);
   const [turnConfSteps, setTurnConfSteps] = useState(1);
+  const [customClockAmount, setCustomClockAmount] = useState<number>(5);
+  const [customClockUnit, setCustomClockUnit] = useState<'s' | 'm' | 'h' | 'd'>('m');
+  const [confirmDeletePin, setConfirmDeletePin] = useState<{ id: string; title: string } | null>(
+    null
+  );
 
   // Create Creature Modal
   const [newCreatureOpen, setNewCreatureOpen] = useState(false);
@@ -243,12 +253,62 @@ export function AdventureStage1Page() {
     return map;
   }, [stage3]);
 
+  function unitMultiplierSeconds(unit: 's' | 'm' | 'h' | 'd'): number {
+    if (unit === 'd') return 86400;
+    if (unit === 'h') return 3600;
+    if (unit === 'm') return 60;
+    return 1;
+  }
+
+  useEffect(() => {
+    if (!workspace) return;
+    const secs = workspace.adventure.secondsPerStep;
+    if (secs >= 86400 && secs % 86400 === 0) {
+      setCustomClockAmount(secs / 86400);
+      setCustomClockUnit('d');
+    } else if (secs >= 3600 && secs % 3600 === 0) {
+      setCustomClockAmount(secs / 3600);
+      setCustomClockUnit('h');
+    } else if (secs >= 60 && secs % 60 === 0) {
+      setCustomClockAmount(secs / 60);
+      setCustomClockUnit('m');
+    } else {
+      setCustomClockAmount(Math.max(1, secs));
+      setCustomClockUnit('s');
+    }
+  }, [workspace?.adventure.secondsPerStep]);
+
   async function handleChangeClockScale(nextScale: ClockScale) {
     if (!adventureId) return;
+    const customSecs = Math.max(
+      1,
+      Math.round(customClockAmount * unitMultiplierSeconds(customClockUnit))
+    );
     await apiFetch(`/api/adventures/${adventureId}/clock-scale`, {
       method: 'PATCH',
-      json: { clockScale: nextScale },
+      json:
+        nextScale === 'custom'
+          ? { clockScale: 'custom', secondsPerStep: customSecs }
+          : { clockScale: nextScale },
     });
+    await loadAll();
+  }
+
+  async function handleSaveCustomClockDuration(
+    amount: number,
+    unit: 's' | 'm' | 'h' | 'd'
+  ) {
+    if (!adventureId) return;
+    const secs = Math.max(1, Math.min(31536000, Math.round(amount * unitMultiplierSeconds(unit))));
+    await apiFetch(`/api/adventures/${adventureId}/clock-scale`, {
+      method: 'PATCH',
+      json: { clockScale: 'custom', secondsPerStep: secs },
+    });
+    await loadAll();
+  }
+
+  async function handleDeleteItemDirect(itemId: string) {
+    await apiFetch(`/api/items/${itemId}`, { method: 'DELETE' });
     await loadAll();
   }
 
@@ -488,24 +548,58 @@ export function AdventureStage1Page() {
                 </div>
 
                 {isGm && (
-                  <button
-                    type="button"
-                    onClick={() => void handleTogglePinVisibility(pin.id, pin.visibilityScope)}
-                    className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
-                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-                  >
-                    {pin.visibilityScope === 'gm_only' ? (
-                      <>
-                        <Eye size={13} aria-hidden="true" />
-                        <span>Revelar aos Jogadores</span>
-                      </>
-                    ) : (
-                      <>
-                        <EyeOff size={13} aria-hidden="true" />
-                        <span>Ocultar (GM)</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPinId(pin.id);
+                        openNewItemModal('map_pin', pin.id);
+                      }}
+                      className="px-2.5 py-1 rounded-lg border font-bold flex items-center gap-1 cursor-pointer"
+                      style={{
+                        background: 'var(--accent-amber-soft)',
+                        borderColor: 'var(--accent-amber)',
+                        color: 'var(--accent-amber)',
+                      }}
+                    >
+                      <Plus size={12} aria-hidden="true" />
+                      <span>Item neste Baú</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePinVisibility(pin.id, pin.visibilityScope)}
+                      className="px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      {pin.visibilityScope === 'gm_only' ? (
+                        <>
+                          <Eye size={13} aria-hidden="true" />
+                          <span>Revelar aos Jogadores</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff size={13} aria-hidden="true" />
+                          <span>Ocultar (GM)</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePin({ id: pin.id, title: pin.title })}
+                      aria-label={`Excluir baú ${pin.title}`}
+                      className="px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--status-err)',
+                      }}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                      <span>Excluir Baú</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -537,7 +631,7 @@ export function AdventureStage1Page() {
                           style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                         >
                           <ArrowRightLeft size={12} aria-hidden="true" />
-                          <span>Pegar</span>
+                          <span>Pegar / Mover</span>
                         </button>
                         <button
                           type="button"
@@ -548,6 +642,22 @@ export function AdventureStage1Page() {
                         >
                           <History size={13} aria-hidden="true" />
                         </button>
+                        {(isGm || it.createdBy === user?.id) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteItemDirect(it.id)}
+                            aria-label={`Excluir item ${it.name}`}
+                            title="Excluir item diretamente sem precisar transferir"
+                            className="p-1.5 rounded-lg border cursor-pointer"
+                            style={{
+                              background: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--status-err)',
+                            }}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -598,6 +708,22 @@ export function AdventureStage1Page() {
                     >
                       <History size={13} aria-hidden="true" />
                     </button>
+                    {isGm && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteItemDirect(it.id)}
+                        aria-label={`Excluir permanentemente ${it.name}`}
+                        title="Excluir item permanentemente"
+                        className="p-1.5 rounded border cursor-pointer"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--status-err)',
+                        }}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -713,22 +839,67 @@ export function AdventureStage1Page() {
             </strong>
 
             {isGm ? (
-              <select
-                value={workspace.adventure.clockScale}
-                onChange={(e) => void handleChangeClockScale(e.target.value as ClockScale)}
-                aria-label="Escala do relógio"
-                className="px-2 py-0.5 rounded-lg border text-[11px] font-semibold"
-                style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
-              >
-                {Object.entries(CLOCK_SCALE_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={workspace.adventure.clockScale}
+                  onChange={(e) => void handleChangeClockScale(e.target.value as ClockScale)}
+                  aria-label="Escala do relógio"
+                  className="px-2 py-0.5 rounded-lg border text-[11px] font-semibold"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                >
+                  {Object.entries(CLOCK_SCALE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {k === 'custom'
+                        ? `Personalizado (${formatClockStepDuration(workspace.adventure.secondsPerStep)})`
+                        : lbl}
+                    </option>
+                  ))}
+                </select>
+
+                {workspace.adventure.clockScale === 'custom' && (
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={9999}
+                      aria-label="Valor customizado de tempo do turno"
+                      value={customClockAmount}
+                      onChange={(e) => {
+                        const v = Math.max(1, Number(e.target.value) || 1);
+                        setCustomClockAmount(v);
+                      }}
+                      onBlur={() =>
+                        void handleSaveCustomClockDuration(customClockAmount, customClockUnit)
+                      }
+                      className="w-14 px-2 py-0.5 rounded-lg border font-mono-tabular font-bold text-[11px]"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
+                    />
+                    <select
+                      aria-label="Unidade de tempo do turno customizado"
+                      value={customClockUnit}
+                      onChange={(e) => {
+                        const u = e.target.value as 's' | 'm' | 'h' | 'd';
+                        setCustomClockUnit(u);
+                        void handleSaveCustomClockDuration(customClockAmount, u);
+                      }}
+                      className="px-1.5 py-0.5 rounded-lg border text-[11px] font-semibold"
+                      style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
+                    >
+                      <option value="s">seg</option>
+                      <option value="m">min</option>
+                      <option value="h">horas</option>
+                      <option value="d">dias</option>
+                    </select>
+                  </div>
+                )}
+              </div>
             ) : (
               <span style={{ color: 'var(--fg-muted)' }}>
-                ({CLOCK_SCALE_LABELS[workspace.adventure.clockScale]})
+                (
+                {workspace.adventure.clockScale === 'custom'
+                  ? `Turno: ${formatClockStepDuration(workspace.adventure.secondsPerStep)}`
+                  : CLOCK_SCALE_LABELS[workspace.adventure.clockScale]}
+                )
               </span>
             )}
           </div>
@@ -1362,6 +1533,91 @@ export function AdventureStage1Page() {
         title="Registrar Novo Item"
       >
         <form onSubmit={(e) => void handleCreateItem(e)} className="flex flex-col gap-3 text-xs">
+          {/* Explicit Destination Picker: Choose Which Chest or Character Inventory! */}
+          <div
+            className="rounded-xl border p-3 flex flex-col gap-2.5"
+            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {isGm ? (
+                <label className="flex flex-col gap-1">
+                  <span className="font-semibold">Onde Guardar o Item</span>
+                  <select
+                    value={itemContainerType}
+                    onChange={(e) => setItemContainerType(e.target.value as ItemContainerType)}
+                    className="px-3 py-2 rounded-xl border font-semibold"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <option value="map_pin">📦 Baú / Contêiner / Bagageiro</option>
+                    <option value="creature">🎒 Inventário de Personagem / NPC</option>
+                  </select>
+                </label>
+              ) : (
+                <div className="flex flex-col justify-center">
+                  <span className="font-semibold">Destino do Item</span>
+                  <span style={{ color: 'var(--fg-muted)' }}>Inventário da sua Ficha / Montaria</span>
+                </div>
+              )}
+
+              {itemContainerType === 'map_pin' && isGm ? (
+                <label className="flex flex-col gap-1">
+                  <span className="font-semibold">Escolher Baú / Contêiner</span>
+                  <select
+                    required
+                    value={itemPinId}
+                    onChange={(e) => setItemPinId(e.target.value)}
+                    className="px-3 py-2 rounded-xl border font-semibold"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--accent-amber)' }}
+                  >
+                    {workspace.lootContainers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title} ({p.visibilityScope === 'gm_only' ? 'Oculto GM' : 'Público'})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <label className="flex flex-col gap-1">
+                  <span className="font-semibold">Escolher Ficha / Inventário</span>
+                  <select
+                    required
+                    value={itemCreatureId}
+                    onChange={(e) => setItemCreatureId(e.target.value)}
+                    className="px-3 py-2 rounded-xl border font-semibold"
+                    style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    {workspace.creatures
+                      .filter(
+                        (c) =>
+                          c.kind !== 'monster_template' &&
+                          (isGm || c.ownerUserId === user?.id || c.controllerUserId === user?.id)
+                      )
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.kind.toUpperCase()})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            {isGm && (
+              <label className="flex items-center justify-between gap-2">
+                <span style={{ color: 'var(--fg-muted)' }}>Visibilidade do Item:</span>
+                <select
+                  value={itemVisibility}
+                  onChange={(e) => setItemVisibility(e.target.value as VisibilityScope)}
+                  className="px-2.5 py-1 rounded-lg border font-semibold"
+                  style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <option value="public">Público (Visível quando o baú/ficha é visível)</option>
+                  <option value="gm_only">Apenas Mestre (Item Secreto)</option>
+                </select>
+              </label>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="sm:col-span-2 flex flex-col gap-1">
               <span className="font-semibold">Nome do Item</span>
@@ -1568,6 +1824,44 @@ export function AdventureStage1Page() {
               </div>
             </div>
           ))}
+        </div>
+      </LightDismissDialog>
+      <LightDismissDialog
+        open={Boolean(confirmDeletePin)}
+        onClose={() => setConfirmDeletePin(null)}
+        size="sm"
+        title="Excluir Baú / Contêiner?"
+        subtitle={
+          confirmDeletePin
+            ? `Tem certeza que deseja remover "${confirmDeletePin.title}" e excluir os itens guardados dentro dele?`
+            : undefined
+        }
+      >
+        <div className="flex justify-end gap-2 pt-2 text-xs">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setConfirmDeletePin(null)}
+            className="px-4 py-2 rounded-xl border font-semibold cursor-pointer"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!confirmDeletePin) return;
+              const targetId = confirmDeletePin.id;
+              setConfirmDeletePin(null);
+              void apiFetch(`/api/containers/${targetId}`, { method: 'DELETE' }).then(() =>
+                loadAll()
+              );
+            }}
+            className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+            style={{ background: 'var(--status-err)', color: '#ffffff' }}
+          >
+            Excluir Baú
+          </button>
         </div>
       </LightDismissDialog>
     </AppShell>

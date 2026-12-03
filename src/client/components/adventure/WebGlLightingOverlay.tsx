@@ -12,6 +12,11 @@ export interface GpuLightPoint {
   brightPx: number;
   dimPx: number;
   colorHex: string;
+  shape?: 'radial' | 'cone' | 'beam';
+  directionDeg?: number;
+  coneAngleDeg?: number;
+  beamWidthPx?: number;
+  steadyBeam?: boolean;
 }
 
 interface WebGlLightingOverlayProps {
@@ -58,6 +63,7 @@ uniform int u_ambientMode; // 0=bright, 1=dim, 2=dark
 uniform int u_lightCount;
 uniform vec4 u_lights[16]; // xPx, yPx, brightPx, dimPx
 uniform vec3 u_lightColors[16];
+uniform vec4 u_lightShapes[16]; // x: 0=radial,1=cone,2=beam | y: dirRad | z: cosHalfAngle or halfWidthPx | w: flickerAmt
 uniform int u_weather; // 0=none, 1=snow, 2=mist
 uniform float u_time;
 
@@ -77,20 +83,42 @@ void main() {
   // Sample normalized R8 vision code: 0/255=unknown, 1/255=explored, 2/255=dim, 3/255=bright
   float rawVision = texture(u_visionTex, gridUv).r * 255.0;
 
-  // Accumulate warm radial dynamic light contribution
+  // Accumulate radial, directional cone (lantern / car headlight) & beam dynamic light contribution
   vec3 dynamicGlow = vec3(0.0);
   float glowStrength = 0.0;
-  float flicker = 0.96 + 0.04 * sin(u_time * 5.2) * cos(u_time * 3.1);
+  float waveFlicker = sin(u_time * 5.2) * cos(u_time * 3.1);
 
   for (int i = 0; i < 16; i++) {
     if (i >= u_lightCount) break;
     vec4 L = u_lights[i];
-    float d = distance(px, L.xy);
-    float outerR = max(L.w, L.z + 1.0) * flicker;
+    vec4 S = u_lightShapes[i];
+    float localFlicker = 1.0 + S.w * waveFlicker;
+    vec2 delta = px - L.xy;
+    float d = length(delta);
+    float outerR = max(L.w, L.z + 1.0) * localFlicker;
+
     if (d < outerR) {
-      float innerFactor = 1.0 - smoothstep(L.z * 0.7, outerR, d);
-      dynamicGlow += u_lightColors[i] * innerFactor * 0.28;
-      glowStrength = max(glowStrength, innerFactor);
+      float shapeMask = 1.0;
+      vec2 dirVec = vec2(cos(S.y), sin(S.y));
+
+      if (S.x > 0.5 && S.x < 1.5 && d > 8.0) {
+        // Directional Cone (Bullseye Lantern, Car Headlight, Spotlight)
+        float cosAng = dot(delta / max(0.001, d), dirVec);
+        shapeMask = smoothstep(S.z - 0.06, min(0.999, S.z + 0.06), cosAng);
+      } else if (S.x >= 1.5 && d > 8.0) {
+        // Focused Linear Beam
+        float proj = dot(delta, dirVec);
+        float perp = abs(dot(delta, vec2(-dirVec.y, dirVec.x)));
+        float forwardMask = smoothstep(-6.0, 4.0, proj);
+        float widthMask = 1.0 - smoothstep(max(4.0, S.z * 0.7), max(8.0, S.z * 1.15), perp);
+        shapeMask = forwardMask * widthMask;
+      }
+
+      if (shapeMask > 0.002) {
+        float innerFactor = (1.0 - smoothstep(L.z * 0.68, outerR, d)) * shapeMask;
+        dynamicGlow += u_lightColors[i] * innerFactor * 0.34;
+        glowStrength = max(glowStrength, innerFactor);
+      }
     }
   }
 
@@ -292,12 +320,14 @@ export function WebGlLightingOverlay({
     const uLightCount = gl.getUniformLocation(prog, 'u_lightCount');
     const uLights = gl.getUniformLocation(prog, 'u_lights');
     const uLightColors = gl.getUniformLocation(prog, 'u_lightColors');
+    const uLightShapes = gl.getUniformLocation(prog, 'u_lightShapes');
     const uWeather = gl.getUniformLocation(prog, 'u_weather');
     const uTime = gl.getUniformLocation(prog, 'u_time');
 
     const cappedLights = lights.slice(0, 16);
     const lightVec4 = new Float32Array(16 * 4);
     const colorVec3 = new Float32Array(16 * 3);
+    const shapeVec4 = new Float32Array(16 * 4);
     cappedLights.forEach((l, i) => {
       lightVec4[i * 4] = l.xPx;
       lightVec4[i * 4 + 1] = l.yPx;
@@ -307,6 +337,20 @@ export function WebGlLightingOverlay({
       colorVec3[i * 3] = r;
       colorVec3[i * 3 + 1] = g;
       colorVec3[i * 3 + 2] = b;
+
+      const shapeCode = l.shape === 'cone' ? 1 : l.shape === 'beam' ? 2 : 0;
+      const dirRad = ((l.directionDeg ?? 0) * Math.PI) / 180;
+      const halfConeRad = (Math.max(6, Math.min(360, l.coneAngleDeg ?? 60)) * 0.5 * Math.PI) / 180;
+      const paramZ =
+        shapeCode === 1
+          ? Math.cos(halfConeRad)
+          : shapeCode === 2
+            ? Math.max(8, (l.beamWidthPx ?? 50) * 0.5)
+            : -1;
+      shapeVec4[i * 4] = shapeCode;
+      shapeVec4[i * 4 + 1] = dirRad;
+      shapeVec4[i * 4 + 2] = paramZ;
+      shapeVec4[i * 4 + 3] = l.steadyBeam ? 0.005 : 0.04;
     });
 
     const renderFrame = (timeSec: number) => {
@@ -335,6 +379,7 @@ export function WebGlLightingOverlay({
       gl.uniform1i(uLightCount, cappedLights.length);
       gl.uniform4fv(uLights, lightVec4);
       gl.uniform3fv(uLightColors, colorVec3);
+      gl.uniform4fv(uLightShapes, shapeVec4);
       gl.uniform1i(
         uWeather,
         gpuQuality === 'ultra'

@@ -1,8 +1,12 @@
-import React, { useState } from 'react';
-import { BookOpen, ImagePlus, Pin, Plus, ScrollText, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, CheckCircle2, Edit3, ImagePlus, Pin, Plus, ScrollText, Trash2 } from 'lucide-react';
 import { formatInGameTick } from '@shared/engine/memory.ts';
 import type { AdventureWorkspacePayload } from '@shared/etapa1-types.ts';
-import type { MuralPostRecord, Stage2SupplementPayload } from '@shared/etapa2-types.ts';
+import type {
+  MuralPostRecord,
+  SessionRecord,
+  Stage2SupplementPayload,
+} from '@shared/etapa2-types.ts';
 import type { VisibilityScope } from '@shared/types.ts';
 import { apiFetch, uploadMediaFile } from '../../lib/api.ts';
 import { LightDismissDialog } from '../LightDismissDialog.tsx';
@@ -42,6 +46,14 @@ export function MuralAndChroniclePanel({
   const [summaryDraft, setSummaryDraft] = useState(
     stage2.activeSession?.chronicleSummary ?? ''
   );
+  const [summarySavedNotice, setSummarySavedNotice] = useState<string | null>(null);
+  const [editingPastSession, setEditingPastSession] = useState<SessionRecord | null>(null);
+  const [pastSummaryDraft, setPastSummaryDraft] = useState('');
+
+  // Keep active session summary synced whenever activeSession changes or updates!
+  useEffect(() => {
+    setSummaryDraft(stage2.activeSession?.chronicleSummary ?? '');
+  }, [stage2.activeSession?.id, stage2.activeSession?.chronicleSummary]);
 
   async function handleUploadMuralImage(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -110,6 +122,33 @@ export function MuralAndChroniclePanel({
         endSession,
       },
     });
+    setSummarySavedNotice(
+      endSession
+        ? 'Sessão encerrada e resumo registrado permanentemente na Crônica!'
+        : 'Resumo salvo e publicado nos Momentos Registrados da Crônica!'
+    );
+    window.setTimeout(() => setSummarySavedNotice(null), 4000);
+    await onRefresh();
+  }
+
+  async function handleSavePastSessionSummary(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingPastSession) return;
+    await apiFetch(`/api/sessions/${editingPastSession.id}`, {
+      method: 'PATCH',
+      json: { chronicleSummary: pastSummaryDraft },
+    });
+    setEditingPastSession(null);
+    await onRefresh();
+  }
+
+  async function handleDeleteSession(sessionId: string) {
+    await apiFetch(`/api/sessions/${sessionId}`, { method: 'DELETE' });
+    await onRefresh();
+  }
+
+  async function handleDeleteMoment(logId: string) {
+    await apiFetch(`/api/logs/${logId}`, { method: 'DELETE' });
     await onRefresh();
   }
 
@@ -425,11 +464,28 @@ export function MuralAndChroniclePanel({
           >
             <BookOpen size={14} aria-hidden="true" />
             <span>
-              {stage2.activeSession ? 'Iniciar Nova Sessão' : 'Iniciar Sessão #1'}
+              {stage2.activeSession
+                ? 'Iniciar Nova Sessão'
+                : `Iniciar Sessão #${stage2.sessions.length + 1}`}
             </span>
           </button>
         )}
       </div>
+
+      {summarySavedNotice && (
+        <div
+          role="status"
+          className="px-3.5 py-2 rounded-xl border font-semibold flex items-center gap-2"
+          style={{
+            background: 'rgba(52, 211, 153, 0.14)',
+            borderColor: 'var(--status-ok)',
+            color: 'var(--status-ok)',
+          }}
+        >
+          <CheckCircle2 size={15} aria-hidden="true" />
+          <span>{summarySavedNotice}</span>
+        </div>
+      )}
 
       {/* Active Session Summary Consolidator */}
       {stage2.activeSession && (
@@ -442,16 +498,29 @@ export function MuralAndChroniclePanel({
               ● Sessão #{stage2.activeSession.sessionNumber} Ao Vivo:{' '}
               {stage2.activeSession.title}
             </strong>
-            <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-              Início: {formatInGameTick(stage2.activeSession.inGameStartTick)}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+                Início: {formatInGameTick(stage2.activeSession.inGameStartTick)}
+              </span>
+              {isGm && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteSession(stage2.activeSession!.id)}
+                  aria-label="Excluir sessão"
+                  className="p-1 rounded border cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--status-err)' }}
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
           {isGm ? (
             <div className="flex flex-col gap-2">
               <textarea
-                rows={2}
-                placeholder="Resumo geral consolidado desta sessão..."
+                rows={3}
+                placeholder="Escreva o resumo desta sessão (ao salvar ou encerrar, ele fica publicado e salvo abaixo nos Momentos da Campanha)..."
                 value={summaryDraft}
                 onChange={(e) => setSummaryDraft(e.target.value)}
                 className="px-3 py-2 rounded-lg border"
@@ -461,10 +530,10 @@ export function MuralAndChroniclePanel({
                 <button
                   type="button"
                   onClick={() => void handleSaveOrEndSession(false)}
-                  className="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer"
-                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  className="px-3 py-1.5 rounded-lg font-bold cursor-pointer"
+                  style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
                 >
-                  Salvar Resumo
+                  Salvar &amp; Publicar no Registro
                 </button>
                 <button
                   type="button"
@@ -476,13 +545,13 @@ export function MuralAndChroniclePanel({
                     color: 'var(--status-warn)',
                   }}
                 >
-                  Encerrar Sessão
+                  Encerrar Sessão &amp; Arquivar
                 </button>
               </div>
             </div>
           ) : (
             stage2.activeSession.chronicleSummary && (
-              <p className="m-0" style={{ color: 'var(--fg-secondary)' }}>
+              <p className="m-0 whitespace-pre-line" style={{ color: 'var(--fg-secondary)' }}>
                 {stage2.activeSession.chronicleSummary}
               </p>
             )
@@ -494,7 +563,7 @@ export function MuralAndChroniclePanel({
       <form onSubmit={(e) => void handleAddMoment(e)} className="flex flex-wrap gap-2">
         <input
           required
-          placeholder="Registrar descrição narrativa do momento atual..."
+          placeholder="Registrar momento ou acontecimento marcante da campanha..."
           value={momentText}
           onChange={(e) => setMomentText(e.target.value)}
           className="flex-1 min-w-56 px-3.5 py-2.5 rounded-xl border"
@@ -521,42 +590,192 @@ export function MuralAndChroniclePanel({
         </button>
       </form>
 
-      {/* Narrative Timeline */}
+      {/* Narrative Timeline (Momentos & Resumos Publicados) */}
       <div className="flex flex-col gap-2.5">
+        <strong className="font-display text-sm" style={{ color: 'var(--fg-secondary)' }}>
+          Registro de Momentos &amp; Resumos Publicados ({stage2.narrativeLogs.length})
+        </strong>
+
         {stage2.narrativeLogs.length === 0 ? (
           <div
             className="rounded-xl border p-8 text-center"
             style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--fg-muted)' }}
           >
-            Nenhuma descrição narrativa registrada ainda nesta aventura.
+            Nenhum momento ou resumo publicado ainda nesta aventura.
           </div>
         ) : (
-          stage2.narrativeLogs.map((log) => (
-            <div
-              key={log.id}
-              className="rounded-xl border p-4 flex flex-col gap-1.5"
-              style={{
-                background: 'var(--bg-elevated)',
-                borderColor:
-                  log.visibilityScope === 'gm_only'
-                    ? 'var(--accent-amber)'
-                    : 'var(--border-subtle)',
-              }}
-            >
-              <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-                <span className="font-mono-tabular font-semibold" style={{ color: 'var(--accent-amber)' }}>
-                  {formatInGameTick(log.inGameTick)}
-                </span>
-                <span>
-                  {log.authorDisplayName}
-                  {log.visibilityScope === 'gm_only' ? ' • Nota GM' : ''}
-                </span>
+          stage2.narrativeLogs.map((log) => {
+            const isSessionSummary = log.payload?.['kind'] === 'session_summary';
+            const sessNum = log.payload?.['sessionNumber'];
+            const sessTitle = log.payload?.['sessionTitle'];
+
+            return (
+              <div
+                key={log.id}
+                className="rounded-xl border p-4 flex flex-col gap-1.5"
+                style={{
+                  background: isSessionSummary ? 'var(--accent-amber-soft)' : 'var(--bg-elevated)',
+                  borderColor:
+                    isSessionSummary || log.visibilityScope === 'gm_only'
+                      ? 'var(--accent-amber)'
+                      : 'var(--border-subtle)',
+                }}
+              >
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  style={{ color: 'var(--fg-muted)' }}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono-tabular font-semibold" style={{ color: 'var(--accent-amber)' }}>
+                      {formatInGameTick(log.inGameTick)}
+                    </span>
+                    {isSessionSummary && (
+                      <span
+                        className="px-2 py-0.5 rounded-full font-bold"
+                        style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+                      >
+                        📜 Resumo da Sessão #{String(sessNum ?? '')}
+                        {sessTitle ? `: ${String(sessTitle)}` : ''}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span>
+                      {log.authorDisplayName}
+                      {log.visibilityScope === 'gm_only' ? ' • Nota GM' : ''}
+                    </span>
+                    {(isGm || log.authorUserId === currentUserId) && (
+                      <button
+                        type="button"
+                        aria-label="Excluir registro da crônica"
+                        onClick={() => void handleDeleteMoment(log.id)}
+                        className="p-1 rounded cursor-pointer"
+                        style={{ color: 'var(--status-err)' }}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="m-0 text-sm leading-relaxed whitespace-pre-line">{log.content}</p>
               </div>
-              <p className="m-0 text-sm leading-relaxed whitespace-pre-line">{log.content}</p>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
+
+      {/* Past / Ended Sessions Archive (Never disappears when ending a session!) */}
+      {stage2.sessions.filter((s) => s.status !== 'live').length > 0 && (
+        <div className="flex flex-col gap-2.5 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <strong className="font-display text-sm" style={{ color: 'var(--fg-secondary)' }}>
+            Sessões Concluídas ({stage2.sessions.filter((s) => s.status !== 'live').length})
+          </strong>
+
+          {stage2.sessions
+            .filter((s) => s.status !== 'live')
+            .map((sess) => (
+              <div
+                key={sess.id}
+                className="rounded-xl border p-3.5 flex flex-col gap-2"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="font-display text-sm">
+                      Sessão #{sess.sessionNumber} — {sess.title}
+                    </strong>
+                    <div className="font-mono-tabular text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+                      {formatInGameTick(sess.inGameStartTick)}
+                      {sess.inGameEndTick !== null
+                        ? ` → ${formatInGameTick(sess.inGameEndTick)}`
+                        : ''}
+                    </div>
+                  </div>
+
+                  {isGm && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPastSession(sess);
+                          setPastSummaryDraft(sess.chronicleSummary ?? '');
+                        }}
+                        className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                      >
+                        <Edit3 size={12} aria-hidden="true" />
+                        <span>Editar Resumo</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Excluir sessão ${sess.title}`}
+                        onClick={() => void handleDeleteSession(sess.id)}
+                        className="p-1.5 rounded-lg border cursor-pointer"
+                        style={{
+                          background: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--status-err)',
+                        }}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {sess.chronicleSummary ? (
+                  <p className="m-0 whitespace-pre-line leading-relaxed" style={{ color: 'var(--fg-primary)' }}>
+                    {sess.chronicleSummary}
+                  </p>
+                ) : (
+                  <span style={{ color: 'var(--fg-muted)' }}>
+                    Sem resumo consolidado nesta sessão.
+                  </span>
+                )}
+              </div>
+            ))}
+        </div>
+      )}
+
+      {/* Edit Past Session Summary Modal */}
+      <LightDismissDialog
+        open={Boolean(editingPastSession)}
+        onClose={() => setEditingPastSession(null)}
+        title={
+          editingPastSession
+            ? `Editar Resumo — Sessão #${editingPastSession.sessionNumber}: ${editingPastSession.title}`
+            : 'Editar Resumo da Sessão'
+        }
+      >
+        <form onSubmit={(e) => void handleSavePastSessionSummary(e)} className="flex flex-col gap-3 text-xs">
+          <textarea
+            rows={4}
+            value={pastSummaryDraft}
+            onChange={(e) => setPastSummaryDraft(e.target.value)}
+            placeholder="Escreva ou atualize o resumo consolidado da sessão..."
+            className="px-3 py-2.5 rounded-xl border"
+            style={{ background: 'var(--bg-inset)', borderColor: 'var(--border-subtle)' }}
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingPastSession(null)}
+              className="px-4 py-2 rounded-xl border cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl font-bold cursor-pointer"
+              style={{ background: 'var(--accent-amber)', color: 'var(--accent-amber-fg)' }}
+            >
+              Salvar &amp; Atualizar Registro
+            </button>
+          </div>
+        </form>
+      </LightDismissDialog>
 
       {/* Start Session Modal */}
       <LightDismissDialog

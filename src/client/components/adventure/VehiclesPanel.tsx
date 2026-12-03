@@ -601,6 +601,25 @@ export function VehiclesPanel({
                               >
                                 <History size={12} aria-hidden="true" />
                               </button>
+                              {isGm && (
+                                <button
+                                  type="button"
+                                  aria-label={`Excluir item ${it.name}`}
+                                  onClick={() =>
+                                    void apiFetch(`/api/items/${it.id}`, {
+                                      method: 'DELETE',
+                                    }).then(() => onRefresh())
+                                  }
+                                  className="p-1 rounded border cursor-pointer"
+                                  style={{
+                                    background: 'var(--bg-surface)',
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--status-err)',
+                                  }}
+                                >
+                                  <Trash2 size={12} aria-hidden="true" />
+                                </button>
+                              )}
                             </div>
                           </div>
                         ))}

@@ -1,4 +1,4 @@
-import type { CampaignRole, PlatformRole, VisibilityScope } from './types.ts';
+import type { CampaignRole, ClockScale, PlatformRole, VisibilityScope } from './types.ts';
 
 // --- 1. IAM & Local Auth ---
 export type AccountStatus = 'active' | 'suspended' | 'pending';
@@ -199,7 +199,7 @@ export interface AdventureSummary {
   status: 'active' | 'paused' | 'archived';
   sourceTemplateId: string | null;
   currentTick: number;
-  clockScale: 'combat_seconds' | 'exploration_minutes' | 'social_hours' | 'travel_days';
+  clockScale: ClockScale;
   secondsPerStep: number;
   creaturesCount: number;
   itemsCount: number;

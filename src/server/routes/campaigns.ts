@@ -405,7 +405,9 @@ export function registerCampaignRoutes(
       status: a.status as AdventureSummary['status'],
       sourceTemplateId: a.source_template_id ? String(a.source_template_id) : null,
       currentTick: Number(a.current_tick ?? 0),
-      clockScale: a.clock_scale as AdventureSummary['clockScale'],
+      clockScale: Number(a.is_custom_clock_step ?? 0)
+        ? 'custom'
+        : (a.clock_scale as AdventureSummary['clockScale']),
       secondsPerStep: Number(a.seconds_per_step ?? 600),
       creaturesCount: Number(a.creatures_count ?? 0),
       itemsCount: Number(a.items_count ?? 0),
@@ -856,5 +858,35 @@ export function registerCampaignRoutes(
 
     io.emit('campaigns:changed', { campaignId });
     return { ok: true, status: readyToComplete ? 'approved' : 'pending' };
+  });
+
+  // Delete Campaign Completely
+  app.delete('/api/campaigns/:id', async (req, reply) => {
+    const user = requireAuth(db, req, reply);
+    if (!user) return;
+
+    const campaignId = String((req.params as { id: string }).id);
+    const camp = db.sqlite
+      .prepare('SELECT id, owner_id FROM campaigns WHERE id = ?')
+      .get(campaignId) as { id: string; owner_id: string } | undefined;
+    if (!camp) return reply.code(404).send({ error: 'Campanha não encontrada.' });
+
+    if (camp.owner_id !== user.id && user.platformRole === 'user') {
+      return reply
+        .code(403)
+        .send({ error: 'Apenas o Dono da campanha pode excluí-la permanentemente.' });
+    }
+
+    db.runTransaction(() => {
+      db.sqlite
+        .prepare(
+          'DELETE FROM items WHERE adventure_id IN (SELECT id FROM adventures WHERE campaign_id = ?)'
+        )
+        .run(campaignId);
+      db.sqlite.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId);
+    });
+
+    io.emit('campaigns:changed', { campaignId });
+    return { ok: true };
   });
 }

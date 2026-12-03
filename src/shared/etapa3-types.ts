@@ -142,6 +142,10 @@ export interface MapWallRecord {
   blocksMovement: boolean;
   isDoor: boolean;
   isOpen: boolean;
+  isLocked: boolean;
+  lockDc: number | null;
+  hpCurrent: number;
+  hpMax: number;
   movementPenaltyMeters: number;
 }
 
@@ -168,12 +172,31 @@ export interface MapVehicleTokenRecord {
   currentRoomName?: string | null;
 }
 
+export type MapLightType =
+  | 'torch'
+  | 'oil_lamp'
+  | 'lantern_bullseye'
+  | 'headlight'
+  | 'spotlight'
+  | 'beam'
+  | 'candle'
+  | 'ambient_brazier'
+  | 'custom';
+
+export type MapLightShape = 'radial' | 'cone' | 'beam';
+
 export interface MapLightSourceRecord {
   id: string;
   mapId: string;
   attachedTokenId: string | null;
+  attachedVehicleId?: string | null;
   attachedItemId: string | null;
   label: string;
+  lightType: MapLightType;
+  shape: MapLightShape;
+  directionDeg: number;
+  coneAngleDeg: number;
+  beamWidthCells: number;
   xCell: number | null;
   yCell: number | null;
   brightRadiusCells: number;

@@ -3,7 +3,12 @@ export type ServiceState = 'starting' | 'running' | 'paused' | 'error';
 export type PlatformRole = 'super_admin' | 'admin' | 'user';
 export type CampaignRole = 'gm' | 'co_gm' | 'player';
 export type VisibilityScope = 'gm_only' | 'public' | 'restricted';
-export type ClockScale = 'combat_seconds' | 'exploration_minutes' | 'social_hours' | 'travel_days';
+export type ClockScale =
+  | 'combat_seconds'
+  | 'exploration_minutes'
+  | 'social_hours'
+  | 'travel_days'
+  | 'custom';
 export type ActionCategory =
   | 'combat'
   | 'movement'

@@ -983,6 +983,53 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
     });
   }
 
+  // Migration 007: Etapa 8 (Door/Window Locks, Wall/Door/Window HP, Directional/Cone/Beam Lights & Custom Turn Clock)
+  const hasMig7 = sqlite.prepare('SELECT version FROM schema_migrations WHERE version = 7').get();
+  if (!hasMig7) {
+    runTransaction(() => {
+      const addColIfMissing = (tableName: string, colName: string, colDef: string) => {
+        const cols = sqlite.prepare(`PRAGMA table_info('${tableName}')`).all() as Array<{
+          name: string;
+        }>;
+        if (!cols.some((c) => c.name === colName)) {
+          sqlite.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef};`);
+        }
+      };
+
+      // Custom Turn Step Flag on Adventures
+      addColIfMissing('adventures', 'is_custom_clock_step', 'INTEGER NOT NULL DEFAULT 0');
+
+      // Locks & Destructible HP on Walls, Fences, Doors & Windows
+      addColIfMissing('map_walls', 'is_locked', 'INTEGER NOT NULL DEFAULT 0');
+      addColIfMissing('map_walls', 'lock_dc', 'INTEGER');
+      addColIfMissing('map_walls', 'hp_current', 'INTEGER NOT NULL DEFAULT 40');
+      addColIfMissing('map_walls', 'hp_max', 'INTEGER NOT NULL DEFAULT 40');
+
+      sqlite.exec(`
+        UPDATE map_walls SET hp_current = 100, hp_max = 100 WHERE wall_kind = 'wall' AND hp_max = 40;
+        UPDATE map_walls SET hp_current = 25, hp_max = 25 WHERE wall_kind = 'passable_wall' AND hp_max = 40;
+        UPDATE map_walls SET hp_current = 20, hp_max = 20 WHERE wall_kind = 'door' AND hp_max = 40;
+        UPDATE map_walls SET hp_current = 10, hp_max = 10 WHERE wall_kind = 'window' AND hp_max = 40;
+      `);
+
+      // Directional & Shaped Scene Lighting (Torch 360, Oil Lamp, Lantern Cone, Car Headlight, Spotlight, Linear Beam)
+      addColIfMissing(
+        'map_light_sources',
+        'attached_vehicle_id',
+        'TEXT REFERENCES map_vehicles(id) ON DELETE CASCADE'
+      );
+      addColIfMissing('map_light_sources', 'light_type', "TEXT NOT NULL DEFAULT 'torch'");
+      addColIfMissing('map_light_sources', 'shape', "TEXT NOT NULL DEFAULT 'radial'");
+      addColIfMissing('map_light_sources', 'direction_deg', 'REAL NOT NULL DEFAULT 0');
+      addColIfMissing('map_light_sources', 'cone_angle_deg', 'REAL NOT NULL DEFAULT 360');
+      addColIfMissing('map_light_sources', 'beam_width_cells', 'REAL NOT NULL DEFAULT 1.2');
+
+      sqlite
+        .prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)')
+        .run(7, '007_etapa8_locks_wall_hp_directional_lights_custom_clock');
+    });
+  }
+
   // Idempotent Seed: Multi-Effect Official Climate & Exposure Presets
   runTransaction(() => {
     const upsertMultiPreset = sqlite.prepare(`
@@ -1026,7 +1073,7 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
     `);
     const updateFieldFlagsStmt = sqlite.prepare(`
       UPDATE template_fields
-      SET is_movement_stat = ?, is_hp_stat = ?, is_initiative_stat = ?, is_defense_stat = ?
+      SET config = ?, is_movement_stat = ?, is_hp_stat = ?, is_initiative_stat = ?, is_defense_stat = ?
       WHERE template_id = ? AND field_key = ?
     `);
 
@@ -1069,6 +1116,7 @@ export function initDatabase(customDataDir?: string): RpgDeskDatabase {
           idx + 1
         );
         updateFieldFlagsStmt.run(
+          JSON.stringify(f.config),
           f.isMovementStat ? 1 : 0,
           f.isHpStat ? 1 : 0,
           f.isInitiativeStat ? 1 : 0,
